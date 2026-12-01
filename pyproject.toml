@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "financial-csv-parser"
+version = "0.1.0"
+description = "Local parser for Interactive Brokers Activity Statement CSV exports"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+financial-csv-parser = "financial_csv_parser.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["financial_csv_parser*"]

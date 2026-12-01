@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Help investors turn brokerage activity CSVs into clear, auditable transaction records and summaries. The MVP focuses on one Interactive Brokers CSV export format, while keeping the normalized data model suitable for adding institutions later.
+Help investors turn brokerage activity CSVs into clear, auditable transaction records and summaries. The MVP focuses on the Interactive Brokers Activity Statement CSV format, while keeping the normalized data model suitable for adding institutions later.
 
 ## Main functions
 

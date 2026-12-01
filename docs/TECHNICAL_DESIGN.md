@@ -3,22 +3,25 @@
 ## Recommended stack
 
 - **Python** for quick iteration and its data-processing ecosystem.
-- **Typer** for a local command-line interface.
-- Python's **`csv`**, **`decimal`**, and date-handling modules for CSV processing and precise financial values.
-- **Pydantic** for validating normalized transaction records.
-- **pytest** for parser, validation, summary, and export tests.
+- Python's **`argparse`**, **`csv`**, **`decimal`**, and date-handling modules for a dependency-free command-line interface, CSV processing, and precise financial values.
+- Python dataclasses and explicit validation for normalized transaction records.
+- **`unittest`** for parser, validation, summary, and export tests.
 
 Start without a database or hosted services. Processing files locally keeps the MVP simple and avoids uploading financial data. Add SQLite later if persistent import history becomes a requirement.
 
 ## Processing flow
 
-1. Accept a CSV path and detect the supported Interactive Brokers format or ask the user to select it.
+1. Accept a CSV path and detect the supported Interactive Brokers Activity Statement CSV format.
 2. Parse rows with an IB-specific parser into a shared transaction model. Retain original values and source-row references.
 3. Validate records and report malformed or unsupported rows with actionable details. Flag possible duplicates for review without removing them.
 4. Show a preview and validation results before export.
 5. Export one CSV per symbol and a separate account-level CSV for transactions without a symbol.
 
 Keep the broker-specific parser separate from the normalized model, summary calculations, and CSV exporter. Future institution formats can then supply their own parsers without changing the rest of the flow.
+
+The MVP recognizes the `Trades`, `Deposits & Withdrawals`, `Dividends`, `Withholding Tax`, `Commission Adjustments`, and `Details of Fees And Charges` sections of an IBKR Activity Statement. Known summary/report sections are ignored; unrecognized data rows are reported as unsupported and not imported. Aggregate `Commissions` in the fee-details section are omitted when per-trade commission values are available, preventing double counting. Transaction `Code` values are retained in the original row data; code `R` marks a dividend-reinvestment (DRIP) trade.
+
+Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `exported-transactions/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace existing output files. The implementation uses Python's standard library so local parsing requires no third-party packages; tests run with `python -m unittest discover -s tests`.
 
 ## Financial data and summaries
 
