@@ -11,7 +11,7 @@ def _preview(transactions: list[Transaction], issues: list[ParseIssue]) -> None:
     print(f"Valid transactions: {len(transactions)}")
     print(f"Rows needing review: {len(issues)}")
     duplicates = sum(transaction.possible_duplicate for transaction in transactions)
-    print(f"Possible duplicate rows (retained): {duplicates}")
+    print(f"Rows flagged as possible duplicates: {duplicates}")
     print("\nPreview:")
     for item in transactions[:10]:
         quantity = "" if item.quantity is None else f" {item.quantity}"
@@ -35,13 +35,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("input", type=Path, help="path to the IBKR Activity Statement CSV")
     parser.add_argument(
-        "--output-dir", type=Path, default=Path("exported-transactions"), help="export directory"
+        "--output-dir", type=Path, default=Path("data"), help="export directory (default: data)"
     )
     parser.add_argument(
         "--yes", action="store_true", help="export without an interactive confirmation"
     )
     parser.add_argument(
-        "--overwrite", action="store_true", help="replace existing CSV files in the output directory"
+        "--overwrite",
+        action="store_true",
+        help="replace existing CSV files instead of appending to them",
     )
     args = parser.parse_args(argv)
 
@@ -62,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         files = export_transactions(
             result.transactions, args.output_dir, overwrite=args.overwrite
         )
-        print(f"\nExported {len(result.transactions)} transactions to {args.output_dir}:")
+        print(f"\nUpdated {len(files)} CSV file(s) in {args.output_dir}:")
         for path in files:
             print(f"  {path}")
         return 0

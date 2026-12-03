@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,7 +45,22 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(result, 0)
             self.assertTrue((output_path / "ABC.csv").exists())
-            self.assertIn("Exported 1 transactions", output.getvalue())
+            self.assertIn("Updated 1 CSV file", output.getvalue())
+
+    def test_default_output_directory_is_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / "statement.csv"
+            input_path.write_text(STATEMENT, encoding="utf-8")
+            original_directory = Path.cwd()
+            try:
+                os.chdir(temp_dir)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    result = main([str(input_path), "--yes"])
+            finally:
+                os.chdir(original_directory)
+
+            self.assertEqual(result, 0)
+            self.assertTrue((Path(temp_dir) / "data" / "ABC.csv").exists())
 
 
 if __name__ == "__main__":

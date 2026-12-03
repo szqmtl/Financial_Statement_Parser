@@ -80,13 +80,111 @@ class ExporterTests(unittest.TestCase):
             self.assertEqual(summaries["Dividends"]["trade_amount"], "2")
             self.assertEqual(summaries["Fees"]["fees"], "-1.8")
 
-    def test_refuses_to_overwrite_unless_requested(self):
+    def test_appends_unique_transactions_deduplicates_and_refreshes_summaries(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            transactions = [Transaction(symbol="ABC")]
-            export_transactions(transactions, temp_dir)
-            with self.assertRaises(FileExistsError):
-                export_transactions(transactions, temp_dir)
-            export_transactions(transactions, temp_dir, overwrite=True)
+            initial = [
+                Transaction(
+                    date="2024-01-01",
+                    type="buy",
+                    quantity=Decimal("2"),
+                    price=Decimal("5"),
+                    trade_amount=Decimal("-10"),
+                    currency="USD",
+                    fees=Decimal("-1"),
+                    fee_currency="USD",
+                    symbol="ABC",
+                    description="IBKR trade",
+                    source_reference="first.csv:2",
+                ),
+                Transaction(
+                    date="2024-01-02",
+                    type="dividend",
+                    trade_amount=Decimal("2"),
+                    currency="USD",
+                    symbol="ABC",
+                    description="Dividend",
+                ),
+            ]
+            export_transactions(initial, temp_dir)
+            additional = [
+                Transaction(
+                    date="2024-01-01",
+                    type="buy",
+                    quantity=Decimal("2.0"),
+                    price=Decimal("5.00"),
+                    trade_amount=Decimal("-10.0"),
+                    currency="USD",
+                    fees=Decimal("-1.00"),
+                    fee_currency="USD",
+                    symbol="ABC",
+                    description="IBKR trade",
+                    source_reference="second.csv:8",
+                    possible_duplicate=True,
+                ),
+                Transaction(
+                    date="2024-01-03",
+                    type="sell",
+                    quantity=Decimal("1"),
+                    price=Decimal("12"),
+                    trade_amount=Decimal("12"),
+                    currency="USD",
+                    fees=Decimal("-0.25"),
+                    fee_currency="USD",
+                    symbol="ABC",
+                    description="IBKR trade",
+                ),
+                Transaction(
+                    date="2024-01-03",
+                    type="sell",
+                    quantity=Decimal("1"),
+                    price=Decimal("12"),
+                    trade_amount=Decimal("12"),
+                    currency="USD",
+                    fees=Decimal("-0.25"),
+                    fee_currency="USD",
+                    symbol="ABC",
+                    description="IBKR trade",
+                    possible_duplicate=True,
+                ),
+            ]
+            export_transactions(additional, temp_dir)
+
+            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            transactions = [row for row in rows if row["record_kind"] == "transaction"]
+            summaries = {
+                row["summary_label"]: row for row in rows if row["record_kind"] == "summary"
+            }
+            self.assertEqual(len(transactions), 3)
+            self.assertEqual(
+                [row["source_reference"] for row in transactions if row["type"] == "buy"],
+                ["first.csv:2"],
+            )
+            self.assertTrue(all(row["possible_duplicate"] == "false" for row in transactions))
+            self.assertEqual(
+                {
+                    row["summary_label"]: (row["trade_amount"], row["fees"])
+                    for row in rows
+                    if row["record_kind"] == "summary"
+                },
+                {
+                    "Buy activity (excludes DRIP)": ("-10", ""),
+                    "Sell activity (excludes DRIP)": ("12", ""),
+                    "Dividends": ("2", ""),
+                    "Fees": ("", "-1.25"),
+                },
+            )
+
+    def test_overwrite_replaces_existing_transactions(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            export_transactions([Transaction(date="2024-01-01", symbol="ABC")], temp_dir)
+            export_transactions(
+                [Transaction(date="2024-01-02", symbol="ABC")], temp_dir, overwrite=True
+            )
+            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            transactions = [row for row in rows if row["record_kind"] == "transaction"]
+            self.assertEqual([row["date"] for row in transactions], ["2024-01-02"])
 
 
 if __name__ == "__main__":

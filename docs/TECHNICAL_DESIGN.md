@@ -13,15 +13,17 @@ Start without a database or hosted services. Processing files locally keeps the 
 
 1. Accept a CSV path and detect the supported Interactive Brokers Activity Statement CSV format.
 2. Parse rows with an IB-specific parser into a shared transaction model. Retain original values and source-row references.
-3. Validate records and report malformed or unsupported rows with actionable details. Flag possible duplicates for review without removing them.
+3. Validate records and report malformed or unsupported rows with actionable details. Flag possible duplicates in the input preview.
 4. Show a preview and validation results before export.
-5. Export one CSV per symbol and a separate account-level CSV for transactions without a symbol.
+5. Append transactions to one CSV per symbol and a separate account-level CSV for transactions without a symbol. Deduplicate transaction rows and recalculate the summaries.
 
 Keep the broker-specific parser separate from the normalized model, summary calculations, and CSV exporter. Future institution formats can then supply their own parsers without changing the rest of the flow.
 
 The MVP recognizes the `Trades`, `Deposits & Withdrawals`, `Dividends`, `Withholding Tax`, `Commission Adjustments`, and `Details of Fees And Charges` sections of an IBKR Activity Statement. Known summary/report sections are ignored; unrecognized data rows are reported as unsupported and not imported. Aggregate `Commissions` in the fee-details section are omitted when per-trade commission values are available, preventing double counting. Transaction `Code` values are retained in the original row data; code `R` marks a dividend-reinvestment (DRIP) trade.
 
-Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `exported-transactions/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace existing output files. The implementation uses Python's standard library so local parsing requires no third-party packages; tests run with `python -m unittest discover -s tests`.
+Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. The implementation uses Python's standard library so local parsing requires no third-party packages; tests run with `python -m unittest discover -s tests`.
+
+For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then deduplicate by date, type, symbol, quantity, price, trade amount, currency, fees, fee currency, and description; numeric values compare numerically. Keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
 
 ## Financial data and summaries
 
@@ -36,6 +38,7 @@ The MVP does not calculate taxes, cost basis, or investment performance.
 ## Testing priorities
 
 Use representative IB CSV fixtures to test parsing and source references, malformed and unsupported rows, duplicate flags, DRIP handling, per-currency summaries, and symbol and account-level exports.
+Also test repeated exports, duplicate removal across and within imports, summary refresh, the default `data/` directory, and explicit overwrite behavior.
 
 ## Alternative: Go
 
