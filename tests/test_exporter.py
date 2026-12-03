@@ -15,11 +15,11 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-01",
                     type="buy",
-                    quantity=Decimal("2"),
-                    price=Decimal("5"),
-                    trade_amount=Decimal("-10"),
+                    quantity=Decimal(2),
+                    price=Decimal(5),
+                    trade_amount=Decimal(-10),
                     currency="USD",
-                    fees=Decimal("-1"),
+                    fees=Decimal(-1),
                     fee_currency="USD",
                     symbol="ABC",
                     source_reference="input.csv:2",
@@ -27,9 +27,9 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-02",
                     type="buy",
-                    quantity=Decimal("1"),
-                    price=Decimal("5"),
-                    trade_amount=Decimal("-5"),
+                    quantity=Decimal(1),
+                    price=Decimal(5),
+                    trade_amount=Decimal(-5),
                     currency="USD",
                     fees=Decimal("-0.5"),
                     fee_currency="USD",
@@ -39,7 +39,7 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-03",
                     type="deposit",
-                    trade_amount=Decimal("100"),
+                    trade_amount=Decimal(100),
                     currency="CAD",
                     description="Contribution",
                     source_reference="input.csv:4",
@@ -47,16 +47,16 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-04",
                     type="dividend",
-                    trade_amount=Decimal("2"),
+                    trade_amount=Decimal(2),
                     currency="USD",
                     symbol="ABC",
                 ),
                 Transaction(
                     date="2024-01-05",
                     type="buy",
-                    quantity=Decimal("1"),
-                    price=Decimal("7"),
-                    trade_amount=Decimal("-7"),
+                    quantity=Decimal(1),
+                    price=Decimal(7),
+                    trade_amount=Decimal(-7),
                     currency="CAD",
                     fees=Decimal("-0.3"),
                     fee_currency="USD",
@@ -86,11 +86,11 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-01",
                     type="buy",
-                    quantity=Decimal("2"),
-                    price=Decimal("5"),
-                    trade_amount=Decimal("-10"),
+                    quantity=Decimal(2),
+                    price=Decimal(5),
+                    trade_amount=Decimal(-10),
                     currency="USD",
-                    fees=Decimal("-1"),
+                    fees=Decimal(-1),
                     fee_currency="USD",
                     symbol="ABC",
                     description="IBKR trade",
@@ -99,7 +99,7 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-02",
                     type="dividend",
-                    trade_amount=Decimal("2"),
+                    trade_amount=Decimal(2),
                     currency="USD",
                     symbol="ABC",
                     description="Dividend",
@@ -124,9 +124,9 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-03",
                     type="sell",
-                    quantity=Decimal("1"),
-                    price=Decimal("12"),
-                    trade_amount=Decimal("12"),
+                    quantity=Decimal(1),
+                    price=Decimal(12),
+                    trade_amount=Decimal(12),
                     currency="USD",
                     fees=Decimal("-0.25"),
                     fee_currency="USD",
@@ -136,9 +136,9 @@ class ExporterTests(unittest.TestCase):
                 Transaction(
                     date="2024-01-03",
                     type="sell",
-                    quantity=Decimal("1"),
-                    price=Decimal("12"),
-                    trade_amount=Decimal("12"),
+                    quantity=Decimal(1),
+                    price=Decimal(12),
+                    trade_amount=Decimal(12),
                     currency="USD",
                     fees=Decimal("-0.25"),
                     fee_currency="USD",
@@ -152,9 +152,6 @@ class ExporterTests(unittest.TestCase):
             with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
                 rows = list(csv.DictReader(file))
             transactions = [row for row in rows if row["record_kind"] == "transaction"]
-            summaries = {
-                row["summary_label"]: row for row in rows if row["record_kind"] == "summary"
-            }
             self.assertEqual(len(transactions), 3)
             self.assertEqual(
                 [row["source_reference"] for row in transactions if row["type"] == "buy"],

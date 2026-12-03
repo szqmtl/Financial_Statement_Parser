@@ -9,6 +9,9 @@ description = "Local parser for Interactive Brokers Activity Statement CSV expor
 requires-python = ">=3.10"
 dependencies = []
 
+[tool.pyright]
+pythonVersion = "3.10"
+
 [project.scripts]
 financial-csv-parser = "financial_csv_parser.cli:main"
 

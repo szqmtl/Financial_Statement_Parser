@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .models import Transaction
+from .models import OriginalValues, Transaction
 
 TRADE_SECTION = "Trades"
 EVENT_SECTIONS = {
@@ -93,7 +93,7 @@ def _symbol_from_description(description: str) -> str:
     return parenthetical_match.group(1) if parenthetical_match else ""
 
 
-def _original_values(section: str, headers: list[str], values: list[str]) -> dict[str, object]:
+def _original_values(section: str, headers: list[str], values: list[str]) -> OriginalValues:
     return {"section": section, "headers": headers, "values": values}
 
 
@@ -219,9 +219,9 @@ def parse_file(path: str | Path) -> ParseResult:
     headers_by_section: dict[str, list[str]] = {}
     found_statement_header = False
 
-    try:
-        with source.open("r", encoding="utf-8-sig", newline="") as input_file:
-            reader = csv.reader(input_file)
+    with source.open("r", encoding="utf-8-sig", newline="") as input_file:
+        reader = csv.reader(input_file)
+        try:
             for row in reader:
                 if not row:
                     continue
@@ -294,8 +294,8 @@ def parse_file(path: str | Path) -> ParseResult:
                     transactions.append(transaction)
                 except ValueError as error:
                     issues.append(ParseIssue(reference, section, str(error)))
-    except csv.Error as error:
-        raise ValueError(f"could not read CSV near line {reader.line_num}: {error}") from error
+        except csv.Error as error:
+            raise ValueError(f"could not read CSV near line {reader.line_num}: {error}") from error
 
     if not found_statement_header:
         raise UnsupportedFormatError("the file is empty or is not an IBKR Activity Statement CSV")

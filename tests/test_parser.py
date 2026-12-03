@@ -1,4 +1,3 @@
-import csv
 import tempfile
 import unittest
 from decimal import Decimal
@@ -41,6 +40,8 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(all(item.possible_duplicate for item in trades[:2]))
         self.assertTrue(trades[2].is_drip)
         self.assertEqual(trades[0].source_reference, "statement.csv:3")
+        if "values" not in trades[0].original_values:
+            self.fail("original row values were not preserved")
         self.assertEqual(trades[0].original_values["values"][3], "ABC")
         self.assertEqual([issue.source_reference for issue in result.issues], ["statement.csv:6"])
 
