@@ -1,3 +1,5 @@
+"""CSV export, merging, and summary helpers for normalized transactions."""
+
 import csv
 import os
 import re
@@ -5,6 +7,7 @@ import tempfile
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Optional, Union
 
 from .models import Transaction
 from .parser import original_values_json
@@ -29,7 +32,9 @@ CSV_FIELDS = [
 ]
 
 
-def _decimal_text(value: Decimal | None) -> str:
+def _decimal_text(value: Optional[Decimal]) -> str:
+    """Format an optional decimal for CSV output."""
+
     return "" if value is None else format(value, "f")
 
 
@@ -55,8 +60,14 @@ def _record(transaction: Transaction) -> dict[str, str]:
 
 
 def _summary(
-    label: str, currency: str, *, amount: Decimal | None = None, fees: Decimal | None = None
+    label: str,
+    currency: str,
+    *,
+    amount: Optional[Decimal] = None,
+    fees: Optional[Decimal] = None,
 ) -> dict[str, str]:
+    """Build an aggregate summary row."""
+
     return {
         "record_kind": "summary",
         "date": "",
@@ -108,7 +119,9 @@ def _filename(symbol: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", symbol) or "unknown"
 
 
-def _record_decimal(record: dict[str, str], field: str) -> Decimal | None:
+def _record_decimal(record: dict[str, str], field: str) -> Optional[Decimal]:
+    """Read and validate an optional decimal output field."""
+
     value = record[field]
     if not value:
         return None
@@ -170,8 +183,13 @@ def _merge_transactions(
 
 
 def export_transactions(
-    transactions: list[Transaction], output_dir: str | Path, *, overwrite: bool = False
+    transactions: list[Transaction],
+    output_dir: Union[str, Path],
+    *,
+    overwrite: bool = False,
 ) -> list[Path]:
+    """Merge transactions by symbol, write CSV files, and return destinations."""
+
     output = Path(output_dir)
     groups: dict[str, list[Transaction]] = defaultdict(list)
     for transaction in transactions:
@@ -198,7 +216,7 @@ def export_transactions(
 
     written: list[Path] = []
     for destination, records in merged_groups.items():
-        temporary_path: Path | None = None
+        temporary_path: Optional[Path] = None
         try:
             with tempfile.NamedTemporaryFile(
                 "w",

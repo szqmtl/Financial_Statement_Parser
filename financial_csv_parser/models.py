@@ -1,6 +1,8 @@
+"""Data models for parsed financial transactions."""
+
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import TypedDict
+from typing import Optional, TypedDict
 
 
 class OriginalValues(TypedDict, total=False):
@@ -9,15 +11,17 @@ class OriginalValues(TypedDict, total=False):
     values: list[str]
 
 
-@dataclass(slots=True)
+@dataclass
 class Transaction:
+    """Normalized transaction imported from an activity statement."""
+
     date: str = ""
     type: str = ""
-    quantity: Decimal | None = None
-    price: Decimal | None = None
-    trade_amount: Decimal | None = None
+    quantity: Optional[Decimal] = None
+    price: Optional[Decimal] = None
+    trade_amount: Optional[Decimal] = None
     currency: str = ""
-    fees: Decimal | None = None
+    fees: Optional[Decimal] = None
     fee_currency: str = ""
     symbol: str = ""
     description: str = ""

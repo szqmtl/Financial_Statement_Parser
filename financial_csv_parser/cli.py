@@ -1,6 +1,9 @@
+"""Command-line entry point for parsing and exporting activity statements."""
+
 import argparse
 import sys
 from pathlib import Path
+from typing import Optional
 
 from .exporter import export_transactions
 from .models import Transaction
@@ -8,6 +11,8 @@ from .parser import ParseIssue, UnsupportedFormatError, parse_file
 
 
 def _preview(transactions: list[Transaction], issues: list[ParseIssue]) -> None:
+    """Print a concise validation preview of parsed records."""
+
     print(f"Valid transactions: {len(transactions)}")
     print(f"Rows needing review: {len(issues)}")
     duplicates = sum(transaction.possible_duplicate for transaction in transactions)
@@ -28,7 +33,9 @@ def _preview(transactions: list[Transaction], issues: list[ParseIssue]) -> None:
             print(f"  {issue.source_reference} ({issue.section}): {issue.message}")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
+    """Parse a statement, preview its records, and optionally export them."""
+
     parser = argparse.ArgumentParser(
         prog="financial-csv-parser",
         description="Preview and export transactions from an IBKR Activity Statement CSV.",

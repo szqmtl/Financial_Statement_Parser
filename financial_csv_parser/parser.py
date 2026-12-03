@@ -1,3 +1,5 @@
+"""Parser for Interactive Brokers Activity Statement CSV files."""
+
 import csv
 import json
 import re
@@ -6,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Optional, Union
 
 from .models import OriginalValues, Transaction
 
@@ -35,15 +38,19 @@ REPORT_ONLY_SECTIONS = {
 }
 
 
-@dataclass(slots=True)
+@dataclass
 class ParseIssue:
+    """Validation issue associated with a skipped or suspicious input row."""
+
     source_reference: str
     section: str
     message: str
 
 
-@dataclass(slots=True)
+@dataclass
 class ParseResult:
+    """Transactions and non-fatal issues produced by parsing a statement."""
+
     transactions: list[Transaction]
     issues: list[ParseIssue]
 
@@ -52,7 +59,9 @@ class UnsupportedFormatError(ValueError):
     """Raised when an input is not an IBKR Activity Statement CSV."""
 
 
-def _decimal(value: str | None) -> Decimal | None:
+def _decimal(value: Optional[str]) -> Optional[Decimal]:
+    """Parse an optional CSV decimal value."""
+
     if value is None or not value.strip():
         return None
     try:
@@ -64,7 +73,9 @@ def _decimal(value: str | None) -> Decimal | None:
     return parsed
 
 
-def _date(value: str | None, *, optional: bool = False) -> str:
+def _date(value: Optional[str], *, optional: bool = False) -> str:
+    """Normalize a supported IBKR date format to ISO format."""
+
     value = (value or "").strip()
     if not value and optional:
         return ""
@@ -212,7 +223,9 @@ def _duplicate_key(transaction: Transaction) -> tuple[object, ...]:
     )
 
 
-def parse_file(path: str | Path) -> ParseResult:
+def parse_file(path: Union[str, Path]) -> ParseResult:
+    """Parse supported transactions and report recoverable row issues."""
+
     source = Path(path)
     transactions: list[Transaction] = []
     issues: list[ParseIssue] = []
