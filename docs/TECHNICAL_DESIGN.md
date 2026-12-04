@@ -25,20 +25,24 @@ Run the CLI from the repository root with `python -m financial_csv_parser path/t
 
 For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then deduplicate by date, type, symbol, quantity, price, trade amount, currency, fees, fee currency, and description; numeric values compare numerically. Keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
 
+For symbol files, sort the deduplicated transactions chronologically, oldest first, using the transaction timestamp when available and the date otherwise. Use a stable sort so equal dates or timestamps retain their order in the combined list: existing rows first, followed by incoming rows in source order. Do not invent a time for date-only records.
+
 ## Financial data and summaries
 
 Use `Decimal`, not floating-point values, for quantities, prices, amounts, and fees. Preserve all transactions, including DRIP-related operations. Summaries should:
 
 - Exclude DRIP-related operations from buy/sell activity summaries.
 - Report dividends and fees separately without adding them to or subtracting them from trade amounts.
+- Report source-recorded taxes, such as dividend withholding tax, separately from dividends and fees in each symbol file, grouped by the transaction's tax year and currency. Keep tax transactions without a symbol in the account-level file rather than attributing them to a stock.
 - Keep totals separate by currency; do not perform currency conversion.
 
-The MVP does not calculate taxes, cost basis, or investment performance.
+The tax summary reports source amounts, not tax liability. The MVP does not calculate tax owed, capital gains, cost basis, or investment performance.
 
 ## Testing priorities
 
 Use representative IB CSV fixtures to test parsing and source references, malformed and unsupported rows, duplicate flags, DRIP handling, per-currency summaries, and symbol and account-level exports.
 Also test repeated exports, duplicate removal across and within imports, summary refresh, the default `data/` directory, and explicit overwrite behavior.
+Test tax summaries across years and currencies, including tax rows without a symbol, and chronological ordering across appended imports, including equal timestamps and date-only entries.
 
 ## Alternative: Go
 
