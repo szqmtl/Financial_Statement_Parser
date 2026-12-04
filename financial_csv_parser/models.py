@@ -23,6 +23,8 @@ class Transaction:
     currency: str = ""
     fees: Optional[Decimal] = None
     fee_currency: str = ""
+    taxes: Optional[Decimal] = None
+    tax_currency: str = ""
     symbol: str = ""
     description: str = ""
     source_reference: str = ""

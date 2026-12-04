@@ -94,6 +94,22 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(any(item.description == "Commissions" for item in result.transactions))
         self.assertTrue(any("aggregate commissions omitted" in item.message for item in result.issues))
 
+    def test_keeps_unattributed_withholding_tax_in_account_activity(self):
+        self.path.write_text(
+            'Statement,Header,Field Name,Field Value\n'
+            'Withholding Tax,Header,Currency,Date,Description,Amount,Code\n'
+            'Withholding Tax,Data,USD,2024-06-30,Dividend Tax,-4.25,\n',
+            encoding="utf-8",
+        )
+        result = parse_file(self.path)
+
+        self.assertEqual(len(result.transactions), 1)
+        tax = result.transactions[0]
+        self.assertEqual(tax.type, "withholding_tax")
+        self.assertEqual(tax.symbol, "")
+        self.assertEqual(tax.taxes, Decimal("-4.25"))
+        self.assertEqual(tax.tax_currency, "USD")
+
 
 if __name__ == "__main__":
     unittest.main()

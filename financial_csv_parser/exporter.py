@@ -5,6 +5,7 @@ import os
 import re
 import tempfile
 from collections import defaultdict
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional, Union
@@ -22,6 +23,8 @@ CSV_FIELDS = [
     "currency",
     "fees",
     "fee_currency",
+    "taxes",
+    "tax_currency",
     "symbol",
     "description",
     "source_reference",
@@ -49,6 +52,8 @@ def _record(transaction: Transaction) -> dict[str, str]:
         "currency": transaction.currency,
         "fees": _decimal_text(transaction.fees),
         "fee_currency": transaction.fee_currency,
+        "taxes": _decimal_text(transaction.taxes),
+        "tax_currency": transaction.tax_currency,
         "symbol": transaction.symbol,
         "description": transaction.description,
         "source_reference": transaction.source_reference,
@@ -65,6 +70,7 @@ def _summary(
     *,
     amount: Optional[Decimal] = None,
     fees: Optional[Decimal] = None,
+    taxes: Optional[Decimal] = None,
 ) -> dict[str, str]:
     """Build an aggregate summary row."""
 
@@ -78,6 +84,8 @@ def _summary(
         "currency": currency,
         "fees": _decimal_text(fees),
         "fee_currency": currency if fees is not None else "",
+        "taxes": _decimal_text(taxes),
+        "tax_currency": currency if taxes is not None else "",
         "symbol": "",
         "description": f"Summary: {label}",
         "source_reference": "",
@@ -93,10 +101,19 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
     trade_totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
     dividend_totals: dict[str, Decimal] = defaultdict(Decimal)
     fee_totals: dict[str, Decimal] = defaultdict(Decimal)
+    tax_totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
 
     for record in records:
         trade_amount = _record_decimal(record, "trade_amount")
         fees = _record_decimal(record, "fees")
+        taxes = _record_decimal(record, "taxes")
+        if taxes is None and record["type"] == "withholding_tax":
+            taxes = trade_amount
+        if record["type"] == "withholding_tax" and taxes is not None:
+            tax_year = record["date"][:4] if record["date"] else ""
+            if tax_year:
+                tax_currency = record["tax_currency"] or record["currency"]
+                tax_totals[(tax_year, tax_currency)] += taxes
         if record["type"] in {"buy", "sell"} and record["is_drip"] != "true":
             if trade_amount is not None:
                 trade_totals[(record["type"], record["currency"])] += trade_amount
@@ -112,6 +129,8 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
         rows.append(_summary("Dividends", currency, amount=amount))
     for currency, fees in sorted(fee_totals.items()):
         rows.append(_summary("Fees", currency, fees=fees))
+    for (tax_year, currency), taxes in sorted(tax_totals.items()):
+        rows.append(_summary("Reported taxes ({})".format(tax_year), currency, taxes=taxes))
     return rows
 
 
@@ -145,6 +164,8 @@ def _duplicate_key(record: dict[str, str]) -> tuple[object, ...]:
         record["currency"],
         _record_decimal(record, "fees"),
         record["fee_currency"],
+        _record_decimal(record, "taxes"),
+        record["tax_currency"],
         record["description"],
     )
 
@@ -152,7 +173,8 @@ def _duplicate_key(record: dict[str, str]) -> tuple[object, ...]:
 def _existing_transactions(path: Path) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8", newline="") as input_file:
         reader = csv.DictReader(input_file)
-        if reader.fieldnames != CSV_FIELDS:
+        legacy_fields = [field for field in CSV_FIELDS if field not in {"taxes", "tax_currency"}]
+        if reader.fieldnames not in (CSV_FIELDS, legacy_fields):
             raise ValueError(f"existing output file has an unexpected format: {path}")
         records: list[dict[str, str]] = []
         for row in reader:
@@ -163,7 +185,7 @@ def _existing_transactions(path: Path) -> list[dict[str, str]]:
             ):
                 raise ValueError(f"existing output file has an invalid row: {path}")
             if row["record_kind"] == "transaction":
-                records.append({field: row[field] or "" for field in CSV_FIELDS})
+                records.append({field: row.get(field, "") or "" for field in CSV_FIELDS})
         return records
 
 
@@ -180,6 +202,25 @@ def _merge_transactions(
         record["possible_duplicate"] = "false"
         records.append(record)
     return records
+
+
+def _symbol_sort_key(record: dict[str, str]) -> tuple:
+    """Return a stable chronological key for a stock transaction."""
+
+    value = record["date"].strip()
+    if not value:
+        return (datetime.max, 2)
+    try:
+        if "T" in value:
+            parsed = datetime.fromisoformat(value)
+            return (parsed, 1)
+        if "," in value:
+            parsed = datetime.strptime(value, "%Y-%m-%d, %H:%M:%S")
+            return (parsed, 1)
+        parsed = datetime.strptime(value, "%Y-%m-%d")
+        return (parsed, 0)
+    except ValueError:
+        return (datetime.max, 2)
 
 
 def export_transactions(
@@ -216,6 +257,8 @@ def export_transactions(
 
     written: list[Path] = []
     for destination, records in merged_groups.items():
+        if destination.name != "account_level.csv":
+            records.sort(key=_symbol_sort_key)
         temporary_path: Optional[Path] = None
         try:
             with tempfile.NamedTemporaryFile(

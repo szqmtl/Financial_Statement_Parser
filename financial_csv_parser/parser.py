@@ -85,14 +85,24 @@ def _date(value: Optional[str], *, optional: bool = False) -> str:
     for date_format in (
         "%Y-%m-%d, %H:%M:%S",
         "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d",
         "%m/%d/%Y",
         "%Y%m%d",
     ):
         try:
-            return datetime.strptime(value, date_format).date().isoformat()
+            parsed = datetime.strptime(value, date_format)
+            if "," in value or ":" in value:
+                return parsed.isoformat(timespec="seconds")
+            return parsed.date().isoformat()
         except ValueError:
             continue
+    try:
+        if "T" in value:
+            parsed = datetime.fromisoformat(value)
+            return parsed.isoformat(timespec="seconds")
+        parsed = datetime.strptime(value, "%Y-%m-%d")
+        return parsed.date().isoformat()
+    except ValueError:
+        pass
     raise ValueError(f"invalid date {value!r}")
 
 
@@ -186,8 +196,11 @@ def _event(
         else:
             transaction_type = event_type
         fees = amount if event_type == "fee_adjustment" else None
-        trade_amount = None if event_type == "fee_adjustment" else amount
+        trade_amount = None if event_type in {"fee_adjustment", "withholding_tax"} else amount
         fee_currency = currency if fees is not None else ""
+
+    taxes = amount if section == "Withholding Tax" else None
+    tax_currency = currency if taxes is not None else ""
 
     if amount is None:
         raise ValueError("fee amount is missing")
@@ -201,6 +214,8 @@ def _event(
         currency=currency,
         fees=fees,
         fee_currency=fee_currency,
+        taxes=taxes,
+        tax_currency=tax_currency,
         symbol=_symbol_from_description(description),
         description=description,
         source_reference=reference,

@@ -183,6 +183,127 @@ class ExporterTests(unittest.TestCase):
             transactions = [row for row in rows if row["record_kind"] == "transaction"]
             self.assertEqual([row["date"] for row in transactions], ["2024-01-02"])
 
+    def test_groups_reported_taxes_by_year_and_currency(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transactions = [
+                Transaction(
+                    date="2023-12-31",
+                    type="withholding_tax",
+                    taxes=Decimal("-1"),
+                    tax_currency="USD",
+                    symbol="ABC",
+                    description="ABC tax",
+                ),
+                Transaction(
+                    date="2024-01-01",
+                    type="withholding_tax",
+                    taxes=Decimal("-2"),
+                    tax_currency="USD",
+                    symbol="ABC",
+                    description="ABC tax",
+                ),
+                Transaction(
+                    date="2024-02-01",
+                    type="withholding_tax",
+                    taxes=Decimal("-3"),
+                    tax_currency="CAD",
+                    symbol="ABC",
+                    description="ABC tax",
+                ),
+                Transaction(
+                    date="2024-03-01",
+                    type="withholding_tax",
+                    taxes=Decimal("-4"),
+                    tax_currency="USD",
+                    description="General tax",
+                ),
+            ]
+            paths = export_transactions(transactions, temp_dir)
+
+            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+                symbol_rows = list(csv.DictReader(file))
+            tax_summaries = [
+                (row["summary_label"], row["currency"], row["taxes"])
+                for row in symbol_rows
+                if row["record_kind"] == "summary" and row["summary_label"].startswith("Reported taxes")
+            ]
+            self.assertEqual(
+                tax_summaries,
+                [
+                    ("Reported taxes (2023)", "USD", "-1"),
+                    ("Reported taxes (2024)", "CAD", "-3"),
+                    ("Reported taxes (2024)", "USD", "-2"),
+                ],
+            )
+
+            with (Path(temp_dir) / "account_level.csv").open(
+                newline="", encoding="utf-8"
+            ) as file:
+                account_rows = list(csv.DictReader(file))
+            account_taxes = [
+                row for row in account_rows if row["record_kind"] == "transaction"
+            ]
+            self.assertEqual(len(account_taxes), 1)
+            self.assertEqual(account_taxes[0]["symbol"], "")
+            self.assertEqual(account_taxes[0]["taxes"], "-4")
+
+    def test_symbol_transactions_sort_stably_across_appends(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            export_transactions(
+                [
+                    Transaction(
+                        date="2024-01-03",
+                        type="sell",
+                        symbol="ABC",
+                        description="existing later",
+                    ),
+                    Transaction(
+                        date="2024-01-01",
+                        type="buy",
+                        symbol="ABC",
+                        description="existing first",
+                    ),
+                ],
+                temp_dir,
+            )
+            export_transactions(
+                [
+                    Transaction(
+                        date="2024-01-02",
+                        type="buy",
+                        symbol="ABC",
+                        description="incoming date only",
+                    ),
+                    Transaction(
+                        date="2024-01-02T09:30:00",
+                        type="buy",
+                        symbol="ABC",
+                        description="incoming timestamp first",
+                    ),
+                    Transaction(
+                        date="2024-01-02T09:30:00",
+                        type="buy",
+                        symbol="ABC",
+                        description="incoming timestamp equal",
+                    ),
+                ],
+                temp_dir,
+            )
+
+            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            transactions = [row for row in rows if row["record_kind"] == "transaction"]
+            self.assertEqual(
+                [row["description"] for row in transactions],
+                [
+                    "existing first",
+                    "incoming date only",
+                    "incoming timestamp first",
+                    "incoming timestamp equal",
+                    "existing later",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
