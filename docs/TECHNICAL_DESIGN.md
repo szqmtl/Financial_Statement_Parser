@@ -11,8 +11,8 @@ Start without a database or hosted services. Processing files locally keeps the 
 
 ## Processing flow
 
-1. Accept a CSV path and detect the supported Interactive Brokers Activity Statement CSV format.
-2. Parse rows with an IB-specific parser into a shared transaction model. Retain original values and source-row references.
+1. Accept a CSV path and identify the supported Interactive Brokers Activity Statement or Questrade Activities format by its headers; reject or ask the user to select a format when detection is inconclusive.
+2. Parse rows with the appropriate broker-specific parser into a shared transaction model. Retain original values and source-row references.
 3. Validate records and report malformed or unsupported rows with actionable details. Flag possible duplicates in the input preview.
 4. Show a preview and validation results before export.
 5. Append transactions to one CSV per symbol and a separate account-level CSV for transactions without a symbol. Deduplicate transaction rows and recalculate the summaries.
@@ -21,9 +21,13 @@ Keep the broker-specific parser separate from the normalized model, summary calc
 
 The MVP recognizes the `Trades`, `Deposits & Withdrawals`, `Dividends`, `Withholding Tax`, `Commission Adjustments`, and `Details of Fees And Charges` sections of an IBKR Activity Statement. Known summary/report sections are ignored; unrecognized data rows are reported as unsupported and not imported. Aggregate `Commissions` in the fee-details section are omitted when per-trade commission values are available, preventing double counting. Transaction `Code` values are retained in the original row data; code `R` marks a dividend-reinvestment (DRIP) trade.
 
+For Questrade Activities CSVs, use a separate parser and validate the expected headers, including transaction and settlement dates, action, activity type, symbol, amounts, currency, and account information. Use `Transaction Date` for chronological ordering and retain `Settlement Date` and the original row for audit. Parse the observed 12-hour timestamps without inventing a timezone. Map confirmed trades using `Gross Amount` as the trade amount and `Commission` separately; preserve `Net Amount` in the original values. Map confirmed dividends, fees, taxes, and reinvestments to the shared model; mark confirmed DRIP records so they are excluded from buy/sell summaries. Validate the meaning and signs of activity fields before mapping them, and report unknown or ambiguous rows instead of guessing.
+
+Represent `CIL` (cash in lieu), `MGR` (stock merger), and `REV` (reversal) as distinct corporate-action types, preserving their signed amounts, quantities, symbols, and descriptions where present. Do not treat them as ordinary buys or sells or automatically pair reversals with other records. Activities without a symbol go to the account-level file.
+
 Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. The implementation uses Python's standard library so local parsing requires no third-party packages; tests run with `python -m unittest discover -s tests`.
 
-For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then deduplicate by date, type, symbol, quantity, price, trade amount, currency, fees, fee currency, and description; numeric values compare numerically. Keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
+For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then identify duplicates using broker and account identity along with date, type, symbol, quantity, price, trade amount, currency, fees, fee currency, taxes, tax currency, and description; numeric values compare numerically. Preserve broker and account identity across exports so repeated imports can be compared. Never automatically deduplicate across brokers or accounts, or when either account identity is unknown, including legacy output without that information. Matching fields alone may also describe distinct transactions; flag ambiguous matches for review rather than removing them. For confirmed duplicates, keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
 
 For symbol files, sort the deduplicated transactions chronologically, oldest first, using the transaction timestamp when available and the date otherwise. Use a stable sort so equal dates or timestamps retain their order in the combined list: existing rows first, followed by incoming rows in source order. Do not invent a time for date-only records.
 
@@ -43,6 +47,7 @@ The tax summary reports source amounts, not tax liability. The MVP does not calc
 Use representative IB CSV fixtures to test parsing and source references, malformed and unsupported rows, duplicate flags, DRIP handling, per-currency summaries, and symbol and account-level exports.
 Also test repeated exports, duplicate removal across and within imports, summary refresh, the default `data/` directory, and explicit overwrite behavior.
 Test tax summaries across years and currencies, including tax rows without a symbol, and chronological ordering across appended imports, including equal timestamps and date-only entries.
+Use anonymized Questrade fixtures to test format detection, timestamps, gross and net amounts, commissions, dividends, taxes, DRIP, the three corporate-action codes, and unsupported or ambiguous activities. Test repeated imports and ensure transactions from different accounts or brokers, and legacy rows with unknown accounts, are not silently merged.
 
 ## Alternative: Go
 
