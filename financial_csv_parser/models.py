@@ -25,6 +25,9 @@ class Transaction:
     fee_currency: str = ""
     taxes: Optional[Decimal] = None
     tax_currency: str = ""
+    broker: str = ""
+    account_id: str = ""
+    source_document_id: str = ""
     symbol: str = ""
     description: str = ""
     source_reference: str = ""

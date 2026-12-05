@@ -110,6 +110,20 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(tax.taxes, Decimal("-4.25"))
         self.assertEqual(tax.tax_currency, "USD")
 
+    def test_extracts_ibkr_account_identity_for_export_isolation(self):
+        self.path.write_text(
+            'Statement,Header,Field Name,Field Value\n'
+            'Account Information,Header,Field Name,Field Value\n'
+            'Account Information,Data,Account,TEST-ACCOUNT\n'
+            + FIXTURE.split("\n", 1)[1],
+            encoding="utf-8",
+        )
+        result = parse_file(self.path)
+
+        self.assertTrue(result.transactions)
+        self.assertEqual(result.transactions[0].broker, "IBKR")
+        self.assertEqual(result.transactions[0].account_id, "TEST-ACCOUNT")
+
 
 if __name__ == "__main__":
     unittest.main()

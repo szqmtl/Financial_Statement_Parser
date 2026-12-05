@@ -38,9 +38,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="financial-csv-parser",
-        description="Preview and export transactions from an IBKR Activity Statement CSV.",
+        description=(
+            "Preview and export transactions from an Interactive Brokers Activity "
+            "Statement or Questrade Activities CSV."
+        ),
     )
-    parser.add_argument("input", type=Path, help="path to the IBKR Activity Statement CSV")
+    parser.add_argument("input", type=Path, help="path to a supported brokerage activities CSV")
     parser.add_argument(
         "--output-dir", type=Path, default=Path("data"), help="export directory (default: data)"
     )

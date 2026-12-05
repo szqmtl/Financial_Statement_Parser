@@ -66,7 +66,8 @@ class ExporterTests(unittest.TestCase):
             paths = export_transactions(transactions, temp_dir)
             self.assertEqual({path.name for path in paths}, {"ABC.csv", "account_level.csv"})
 
-            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+            symbol_file = next(path for path in paths if path.name == "ABC.csv")
+            with symbol_file.open(newline="", encoding="utf-8") as file:
                 rows = list(csv.DictReader(file))
             summaries = {
                 row["summary_label"]: row for row in rows if row["record_kind"] == "summary"
@@ -95,6 +96,9 @@ class ExporterTests(unittest.TestCase):
                     symbol="ABC",
                     description="IBKR trade",
                     source_reference="first.csv:2",
+                    source_document_id="statement-1",
+                    broker="IBKR",
+                    account_id="ACCT-1",
                 ),
                 Transaction(
                     date="2024-01-02",
@@ -103,6 +107,10 @@ class ExporterTests(unittest.TestCase):
                     currency="USD",
                     symbol="ABC",
                     description="Dividend",
+                    source_reference="first.csv:3",
+                    source_document_id="statement-1",
+                    broker="IBKR",
+                    account_id="ACCT-1",
                 ),
             ]
             export_transactions(initial, temp_dir)
@@ -118,8 +126,11 @@ class ExporterTests(unittest.TestCase):
                     fee_currency="USD",
                     symbol="ABC",
                     description="IBKR trade",
-                    source_reference="second.csv:8",
+                    source_reference="first.csv:2",
+                    source_document_id="statement-1",
                     possible_duplicate=True,
+                    broker="IBKR",
+                    account_id="ACCT-1",
                 ),
                 Transaction(
                     date="2024-01-03",
@@ -132,6 +143,10 @@ class ExporterTests(unittest.TestCase):
                     fee_currency="USD",
                     symbol="ABC",
                     description="IBKR trade",
+                    source_reference="second.csv:9",
+                    source_document_id="statement-2",
+                    broker="IBKR",
+                    account_id="ACCT-1",
                 ),
                 Transaction(
                     date="2024-01-03",
@@ -145,19 +160,45 @@ class ExporterTests(unittest.TestCase):
                     symbol="ABC",
                     description="IBKR trade",
                     possible_duplicate=True,
+                    source_reference="second.csv:9",
+                    source_document_id="statement-2",
+                    broker="IBKR",
+                    account_id="ACCT-1",
+                ),
+                Transaction(
+                    date="2024-01-01",
+                    type="buy",
+                    quantity=Decimal("2"),
+                    price=Decimal("5"),
+                    trade_amount=Decimal("-10"),
+                    currency="USD",
+                    fees=Decimal("-1"),
+                    fee_currency="USD",
+                    symbol="ABC",
+                    description="IBKR trade",
+                    source_reference="renamed.csv:2",
+                    source_document_id="statement-2",
+                    possible_duplicate=True,
+                    broker="IBKR",
+                    account_id="ACCT-1",
                 ),
             ]
             export_transactions(additional, temp_dir)
 
-            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+            with next(Path(temp_dir).rglob("ABC.csv")).open(
+                newline="", encoding="utf-8"
+            ) as file:
                 rows = list(csv.DictReader(file))
             transactions = [row for row in rows if row["record_kind"] == "transaction"]
-            self.assertEqual(len(transactions), 3)
+            self.assertEqual(len(transactions), 4)
             self.assertEqual(
                 [row["source_reference"] for row in transactions if row["type"] == "buy"],
-                ["first.csv:2"],
+                ["first.csv:2", "renamed.csv:2"],
             )
-            self.assertTrue(all(row["possible_duplicate"] == "false" for row in transactions))
+            self.assertEqual(
+                [row["possible_duplicate"] for row in transactions],
+                ["true", "true", "false", "false"],
+            )
             self.assertEqual(
                 {
                     row["summary_label"]: (row["trade_amount"], row["fees"])
@@ -165,20 +206,161 @@ class ExporterTests(unittest.TestCase):
                     if row["record_kind"] == "summary"
                 },
                 {
-                    "Buy activity (excludes DRIP)": ("-10", ""),
+                    "Buy activity (excludes DRIP)": ("-20", ""),
                     "Sell activity (excludes DRIP)": ("12", ""),
                     "Dividends": ("2", ""),
-                    "Fees": ("", "-1.25"),
+                    "Fees": ("", "-2.25"),
                 },
             )
 
+    def test_refuses_to_append_across_or_without_account_identity(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            original = export_transactions(
+                [
+                    Transaction(
+                        date="2024-01-01",
+                        type="buy",
+                        symbol="ABC",
+                        broker="Questrade",
+                        account_id="ACCT-1",
+                        source_reference="first.csv:2",
+                    )
+                ],
+                temp_dir,
+            )
+            other_account = export_transactions(
+                [
+                    Transaction(
+                        date="2024-01-02",
+                        type="buy",
+                        symbol="ABC",
+                        broker="Questrade",
+                        account_id="ACCT-2",
+                        source_reference="second.csv:2",
+                    )
+                ],
+                temp_dir,
+            )
+            unknown_account = export_transactions(
+                [
+                    Transaction(
+                        date="2024-01-03",
+                        type="buy",
+                        symbol="ABC",
+                        broker="Questrade",
+                        source_reference="unknown.csv:2",
+                    )
+                ],
+                temp_dir,
+            )
+            self.assertNotEqual(original[0], other_account[0])
+            self.assertNotEqual(original[0], unknown_account[0])
+            self.assertEqual(len(list(Path(temp_dir).rglob("ABC.csv"))), 3)
+            with self.assertRaisesRegex(ValueError, "identity is unknown or differs"):
+                export_transactions(
+                    [
+                        Transaction(
+                            date="2024-01-04",
+                            type="buy",
+                            symbol="ABC",
+                            broker="Questrade",
+                            source_reference="unknown-again.csv:2",
+                        )
+                    ],
+                    temp_dir,
+                )
+
+    def test_partitions_multi_account_imports(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transactions = [
+                Transaction(
+                    date="2024-01-01",
+                    type="buy",
+                    symbol="ABC",
+                    broker="Questrade",
+                    account_id=account,
+                    source_document_id="multi-account-statement",
+                    source_reference="statement.csv:{}".format(line),
+                )
+                for account, line in (("ACCT-1", 2), ("ACCT-2", 3))
+            ]
+            paths = export_transactions(transactions, temp_dir)
+            self.assertEqual(len(paths), 2)
+            self.assertEqual(len({path.parent for path in paths}), 2)
+
+            repeated_paths = export_transactions(transactions, temp_dir)
+            self.assertEqual(set(repeated_paths), set(paths))
+            account_ids = set()
+            for path in paths:
+                with path.open(newline="", encoding="utf-8") as file:
+                    account_ids.update(
+                        row["account_id"]
+                        for row in csv.DictReader(file)
+                        if row["record_kind"] == "transaction"
+                    )
+            self.assertEqual(account_ids, {"ACCT-1", "ACCT-2"})
+
+    def test_same_row_reference_from_different_source_documents_is_ambiguous(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            common = dict(
+                date="2024-01-01",
+                type="buy",
+                quantity=Decimal("1"),
+                price=Decimal("10"),
+                trade_amount=Decimal("-10"),
+                currency="USD",
+                symbol="ABC",
+                description="IBKR trade",
+                source_reference="statement.csv:2",
+                broker="IBKR",
+                account_id="ACCT-1",
+            )
+            export_transactions(
+                [Transaction(**common, source_document_id="document-a")], temp_dir
+            )
+            export_transactions(
+                [Transaction(**common, source_document_id="document-b")], temp_dir
+            )
+
+            with next(Path(temp_dir).rglob("ABC.csv")).open(
+                newline="", encoding="utf-8"
+            ) as file:
+                transactions = [
+                    row
+                    for row in csv.DictReader(file)
+                    if row["record_kind"] == "transaction"
+                ]
+            self.assertEqual(len(transactions), 2)
+            self.assertTrue(all(row["possible_duplicate"] == "true" for row in transactions))
+
     def test_overwrite_replaces_existing_transactions(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            export_transactions([Transaction(date="2024-01-01", symbol="ABC")], temp_dir)
             export_transactions(
-                [Transaction(date="2024-01-02", symbol="ABC")], temp_dir, overwrite=True
+                [
+                    Transaction(
+                        date="2024-01-01",
+                        symbol="ABC",
+                        broker="IBKR",
+                        account_id="ACCT-1",
+                    )
+                ],
+                temp_dir,
             )
-            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+            export_transactions(
+                [
+                    Transaction(
+                        date="2024-01-02",
+                        symbol="ABC",
+                        broker="IBKR",
+                        account_id="ACCT-1",
+                    )
+                ],
+                temp_dir,
+                overwrite=True,
+            )
+            with next(Path(temp_dir).rglob("ABC.csv")).open(
+                newline="", encoding="utf-8"
+            ) as file:
                 rows = list(csv.DictReader(file))
             transactions = [row for row in rows if row["record_kind"] == "transaction"]
             self.assertEqual([row["date"] for row in transactions], ["2024-01-02"])
@@ -220,7 +402,9 @@ class ExporterTests(unittest.TestCase):
             ]
             paths = export_transactions(transactions, temp_dir)
 
-            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+            with next(Path(temp_dir).rglob("ABC.csv")).open(
+                newline="", encoding="utf-8"
+            ) as file:
                 symbol_rows = list(csv.DictReader(file))
             tax_summaries = [
                 (row["summary_label"], row["currency"], row["taxes"])
@@ -236,7 +420,7 @@ class ExporterTests(unittest.TestCase):
                 ],
             )
 
-            with (Path(temp_dir) / "account_level.csv").open(
+            with next(Path(temp_dir).rglob("account_level.csv")).open(
                 newline="", encoding="utf-8"
             ) as file:
                 account_rows = list(csv.DictReader(file))
@@ -256,12 +440,18 @@ class ExporterTests(unittest.TestCase):
                         type="sell",
                         symbol="ABC",
                         description="existing later",
+                        source_reference="first.csv:2",
+                        broker="IBKR",
+                        account_id="ACCT-1",
                     ),
                     Transaction(
                         date="2024-01-01",
                         type="buy",
                         symbol="ABC",
                         description="existing first",
+                        source_reference="first.csv:1",
+                        broker="IBKR",
+                        account_id="ACCT-1",
                     ),
                 ],
                 temp_dir,
@@ -273,24 +463,35 @@ class ExporterTests(unittest.TestCase):
                         type="buy",
                         symbol="ABC",
                         description="incoming date only",
+                        source_reference="second.csv:1",
+                        broker="IBKR",
+                        account_id="ACCT-1",
                     ),
                     Transaction(
                         date="2024-01-02T09:30:00",
                         type="buy",
                         symbol="ABC",
                         description="incoming timestamp first",
+                        source_reference="second.csv:2",
+                        broker="IBKR",
+                        account_id="ACCT-1",
                     ),
                     Transaction(
                         date="2024-01-02T09:30:00",
                         type="buy",
                         symbol="ABC",
                         description="incoming timestamp equal",
+                        source_reference="second.csv:3",
+                        broker="IBKR",
+                        account_id="ACCT-1",
                     ),
                 ],
                 temp_dir,
             )
 
-            with (Path(temp_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+            with next(Path(temp_dir).rglob("ABC.csv")).open(
+                newline="", encoding="utf-8"
+            ) as file:
                 rows = list(csv.DictReader(file))
             transactions = [row for row in rows if row["record_kind"] == "transaction"]
             self.assertEqual(
@@ -303,6 +504,47 @@ class ExporterTests(unittest.TestCase):
                     "existing later",
                 ],
             )
+
+    def test_refuses_to_append_to_legacy_output_with_unknown_account(self):
+        from financial_csv_parser.exporter import CSV_FIELDS
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "ABC.csv"
+            legacy_fields = [
+                field
+                for field in CSV_FIELDS
+                if field not in {"broker", "account_id", "source_document_id"}
+            ]
+            row = {field: "" for field in legacy_fields}
+            row.update(
+                record_kind="transaction",
+                date="2024-01-01",
+                type="buy",
+                symbol="ABC",
+                currency="USD",
+                source_reference="legacy.csv:2",
+                is_drip="false",
+                possible_duplicate="false",
+            )
+            with path.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=legacy_fields)
+                writer.writeheader()
+                writer.writerow(row)
+
+            with self.assertRaisesRegex(ValueError, "legacy output"):
+                export_transactions(
+                    [
+                        Transaction(
+                            date="2024-01-02",
+                            type="buy",
+                            symbol="ABC",
+                            broker="IBKR",
+                            account_id="ACCT-1",
+                            source_reference="incoming.csv:2",
+                        )
+                    ],
+                    temp_dir,
+                )
 
 
 if __name__ == "__main__":

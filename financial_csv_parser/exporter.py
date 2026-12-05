@@ -1,6 +1,7 @@
 """CSV export, merging, and summary helpers for normalized transactions."""
 
 import csv
+import hashlib
 import os
 import re
 import tempfile
@@ -17,6 +18,9 @@ CSV_FIELDS = [
     "record_kind",
     "date",
     "type",
+    "broker",
+    "account_id",
+    "source_document_id",
     "quantity",
     "price",
     "trade_amount",
@@ -46,6 +50,9 @@ def _record(transaction: Transaction) -> dict[str, str]:
         "record_kind": "transaction",
         "date": transaction.date,
         "type": transaction.type,
+        "broker": transaction.broker,
+        "account_id": transaction.account_id,
+        "source_document_id": transaction.source_document_id,
         "quantity": _decimal_text(transaction.quantity),
         "price": _decimal_text(transaction.price),
         "trade_amount": _decimal_text(transaction.trade_amount),
@@ -78,6 +85,9 @@ def _summary(
         "record_kind": "summary",
         "date": "",
         "type": "summary",
+        "broker": "",
+        "account_id": "",
+        "source_document_id": "",
         "quantity": "",
         "price": "",
         "trade_amount": _decimal_text(amount),
@@ -157,6 +167,9 @@ def _duplicate_key(record: dict[str, str]) -> tuple[object, ...]:
     return (
         record["date"],
         record["type"],
+        record["broker"],
+        record["account_id"],
+        record["is_drip"],
         record["symbol"],
         _record_decimal(record, "quantity"),
         _record_decimal(record, "price"),
@@ -173,8 +186,27 @@ def _duplicate_key(record: dict[str, str]) -> tuple[object, ...]:
 def _existing_transactions(path: Path) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8", newline="") as input_file:
         reader = csv.DictReader(input_file)
-        legacy_fields = [field for field in CSV_FIELDS if field not in {"taxes", "tax_currency"}]
-        if reader.fieldnames not in (CSV_FIELDS, legacy_fields):
+        legacy_schemas = {
+            tuple(CSV_FIELDS),
+            tuple(
+                field
+                for field in CSV_FIELDS
+                if field not in {"broker", "account_id", "source_document_id"}
+            ),
+            tuple(
+                field
+                for field in CSV_FIELDS
+                if field
+                not in {
+                    "broker",
+                    "account_id",
+                    "source_document_id",
+                    "taxes",
+                    "tax_currency",
+                }
+            ),
+        }
+        if tuple(reader.fieldnames or ()) not in legacy_schemas:
             raise ValueError(f"existing output file has an unexpected format: {path}")
         records: list[dict[str, str]] = []
         for row in reader:
@@ -193,14 +225,34 @@ def _merge_transactions(
     existing: list[dict[str, str]], incoming: list[Transaction]
 ) -> list[dict[str, str]]:
     records: list[dict[str, str]] = []
-    seen: set[tuple[object, ...]] = set()
+    seen_sources: set[tuple[object, ...]] = set()
     for record in [*existing, *(_record(transaction) for transaction in incoming)]:
         key = _duplicate_key(record)
-        if key in seen:
-            continue
-        seen.add(key)
-        record["possible_duplicate"] = "false"
+        if (
+            record["broker"]
+            and record["account_id"]
+            and record["source_document_id"]
+            and record["source_reference"]
+        ):
+            source_key = (
+                *key,
+                record["source_document_id"],
+                record["source_reference"],
+            )
+            if source_key in seen_sources:
+                continue
+            seen_sources.add(source_key)
         records.append(record)
+
+    match_counts: dict[tuple[object, ...], int] = defaultdict(int)
+    for record in records:
+        if record["broker"] and record["account_id"]:
+            match_counts[_duplicate_key(record)] += 1
+    for record in records:
+        if record["broker"] and record["account_id"]:
+            record["possible_duplicate"] = str(
+                match_counts[_duplicate_key(record)] > 1
+            ).lower()
     return records
 
 
@@ -223,6 +275,39 @@ def _symbol_sort_key(record: dict[str, str]) -> tuple:
         return (datetime.max, 2)
 
 
+def _record_identity(record: dict[str, str]) -> tuple[str, str]:
+    return record["broker"], record["account_id"]
+
+
+def _identity_namespace(broker: str, account_id: str, source_document_id: str) -> str:
+    identity = (
+        f"{broker}\0{account_id}"
+        if broker and account_id
+        else f"{broker}\0unknown\0{source_document_id}"
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    broker_name = re.sub(r"[^A-Za-z0-9._-]", "_", broker) or "unknown"
+    return f"{broker_name}-{digest}"
+
+
+def _check_existing_identity(
+    existing: list[dict[str, str]], incoming: list[Transaction], path: Path
+) -> None:
+    incoming_identity = {(transaction.broker, transaction.account_id) for transaction in incoming}
+    existing_identity = {_record_identity(record) for record in existing}
+    if (
+        len(incoming_identity) != 1
+        or len(existing_identity) != 1
+        or any(not broker or not account for broker, account in incoming_identity)
+        or any(not broker or not account for broker, account in existing_identity)
+        or incoming_identity != existing_identity
+    ):
+        raise ValueError(
+            f"cannot append to {path}: broker/account identity is unknown or differs; "
+            "use a separate --output-dir or explicitly replace with --overwrite"
+        )
+
+
 def export_transactions(
     transactions: list[Transaction],
     output_dir: Union[str, Path],
@@ -232,26 +317,88 @@ def export_transactions(
     """Merge transactions by symbol, write CSV files, and return destinations."""
 
     output = Path(output_dir)
-    groups: dict[str, list[Transaction]] = defaultdict(list)
+    groups: dict[tuple[str, str, str, str], list[Transaction]] = defaultdict(list)
     for transaction in transactions:
-        groups[transaction.symbol].append(transaction)
+        source_scope = (
+            transaction.source_document_id
+            if not transaction.broker or not transaction.account_id
+            else ""
+        )
+        groups[
+            (
+                transaction.broker,
+                transaction.account_id,
+                transaction.symbol,
+                source_scope,
+            )
+        ].append(transaction)
+    identities = {(broker, account) for broker, account, _, _ in groups}
+    multiple_identities = len(identities) > 1
 
-    file_groups = {
-        (_filename(symbol) if symbol else "account_level"): group
-        for symbol, group in groups.items()
-    }
-    if len(file_groups) != len(groups):
-        raise ValueError("different symbols map to the same output filename")
-    destinations = {output / f"{name}.csv": group for name, group in file_groups.items()}
-    if len(destinations) != len(file_groups):
+    destinations: dict[Path, list[Transaction]] = {}
+    existing_by_destination: dict[Path, list[dict[str, str]]] = {}
+    for (broker, account_id, symbol, _), group in groups.items():
+        file_name = f"{_filename(symbol) if symbol else 'account_level'}.csv"
+        namespace = _identity_namespace(broker, account_id, group[0].source_document_id)
+        namespaced_path = output / namespace / file_name
+        flat_path = output / file_name
+
+        if namespaced_path.exists():
+            destination = namespaced_path
+            existing = [] if overwrite else _existing_transactions(destination)
+        elif not broker or not account_id:
+            destination = namespaced_path
+            existing = (
+                []
+                if overwrite or not destination.exists()
+                else _existing_transactions(destination)
+            )
+        elif flat_path.exists():
+            flat_existing = _existing_transactions(flat_path)
+            existing_identities = {_record_identity(record) for record in flat_existing}
+            current_identity = (broker, account_id)
+            if not overwrite and any(
+                not old_broker or not old_account
+                for old_broker, old_account in existing_identities
+            ):
+                raise ValueError(
+                    f"cannot append to legacy output {flat_path}: broker/account identity "
+                    "is unknown; preserve it and use a separate --output-dir"
+                )
+            if not existing_identities or existing_identities == {current_identity}:
+                destination = flat_path
+                existing = [] if overwrite else flat_existing
+            else:
+                destination = namespaced_path
+                existing = (
+                    []
+                    if overwrite or not destination.exists()
+                    else _existing_transactions(destination)
+                )
+        elif multiple_identities:
+            destination = namespaced_path
+            existing = (
+                []
+                if overwrite or not destination.exists()
+                else _existing_transactions(destination)
+            )
+        else:
+            destination = flat_path
+            existing = []
+
+        if destination in destinations:
+            raise ValueError(f"output filename collision: {destination}")
+        if existing:
+            _check_existing_identity(existing, group, destination)
+        destinations[destination] = group
+        existing_by_destination[destination] = existing
+
+    if len(destinations) != len(groups):
         raise ValueError("output filenames collide")
 
     output.mkdir(parents=True, exist_ok=True)
     merged_groups = {
-        destination: _merge_transactions(
-            [] if overwrite or not destination.exists() else _existing_transactions(destination),
-            group,
-        )
+        destination: _merge_transactions(existing_by_destination[destination], group)
         for destination, group in destinations.items()
     }
 
@@ -261,11 +408,12 @@ def export_transactions(
             records.sort(key=_symbol_sort_key)
         temporary_path: Optional[Path] = None
         try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
                 "w",
                 encoding="utf-8",
                 newline="",
-                dir=output,
+                dir=destination.parent,
                 prefix=f".{destination.name}.",
                 suffix=".tmp",
                 delete=False,

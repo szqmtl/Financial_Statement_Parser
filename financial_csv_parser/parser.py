@@ -1,6 +1,7 @@
 """Parser for Interactive Brokers Activity Statement CSV files."""
 
 import csv
+import hashlib
 import json
 import re
 from collections import Counter
@@ -122,6 +123,16 @@ def _reference(path: Path, line_number: int) -> str:
     return f"{path.name}:{line_number}"
 
 
+def _document_id(path: Path) -> str:
+    """Return a stable content fingerprint for confirming repeated source rows."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as source_file:
+        for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _trade(
     fields: dict[str, str], section: str, headers: list[str], values: list[str], reference: str
 ) -> Transaction:
@@ -225,8 +236,11 @@ def _event(
 
 def _duplicate_key(transaction: Transaction) -> tuple[object, ...]:
     return (
+        transaction.broker,
+        transaction.account_id,
         transaction.date,
         transaction.type,
+        transaction.is_drip,
         transaction.symbol,
         transaction.quantity,
         transaction.price,
@@ -234,18 +248,22 @@ def _duplicate_key(transaction: Transaction) -> tuple[object, ...]:
         transaction.currency,
         transaction.fees,
         transaction.fee_currency,
+        transaction.taxes,
+        transaction.tax_currency,
         transaction.description,
     )
 
 
-def parse_file(path: Union[str, Path]) -> ParseResult:
-    """Parse supported transactions and report recoverable row issues."""
+def _parse_ibkr_file(path: Union[str, Path]) -> ParseResult:
+    """Parse an IBKR Activity Statement and report recoverable row issues."""
 
     source = Path(path)
     transactions: list[Transaction] = []
     issues: list[ParseIssue] = []
     headers_by_section: dict[str, list[str]] = {}
+    section_fields: dict[str, dict[str, str]] = {}
     found_statement_header = False
+    source_document_id = _document_id(source)
 
     with source.open("r", encoding="utf-8-sig", newline="") as input_file:
         reader = csv.reader(input_file)
@@ -264,6 +282,13 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
                 if len(row) < 2:
                     continue
                 section, row_type = row[0].strip(), row[1].strip()
+                if row_type == "Header":
+                    headers_by_section[section] = [header.strip() for header in row[2:]]
+                    continue
+                if row_type == "Data" and section in {"Statement", "Account Information"}:
+                    if len(row[2:]) >= 2:
+                        section_fields.setdefault(section, {})[row[2].strip()] = row[3].strip()
+                    continue
                 if section not in SUPPORTED_SECTIONS:
                     if section not in REPORT_ONLY_SECTIONS and row_type == "Data":
                         issues.append(
@@ -273,9 +298,6 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
                                 "unsupported IBKR statement section; row was not imported",
                             )
                         )
-                    continue
-                if row_type == "Header":
-                    headers_by_section[section] = [header.strip() for header in row[2:]]
                     continue
                 if row_type != "Data":
                     continue
@@ -319,6 +341,11 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
                         if section == TRADE_SECTION
                         else _event(section, fields, headers, values, reference)
                     )
+                    transaction.broker = "IBKR"
+                    transaction.account_id = section_fields.get(
+                        "Account Information", {}
+                    ).get("Account", "").strip()
+                    transaction.source_document_id = source_document_id
                     transactions.append(transaction)
                 except ValueError as error:
                     issues.append(ParseIssue(reference, section, str(error)))
@@ -332,6 +359,22 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
     for transaction in transactions:
         transaction.possible_duplicate = duplicate_counts[_duplicate_key(transaction)] > 1
     return ParseResult(transactions, issues)
+
+
+def parse_file(path: Union[str, Path]) -> ParseResult:
+    """Detect a supported broker CSV and parse its transactions."""
+
+    source = Path(path)
+    with source.open("r", encoding="utf-8-sig", newline="") as input_file:
+        reader = csv.reader(input_file)
+        first_row = next((row for row in reader if row), [])
+
+    if first_row[:4] == ["Statement", "Header", "Field Name", "Field Value"]:
+        return _parse_ibkr_file(source)
+
+    from .questrade import parse_questrade_file
+
+    return parse_questrade_file(source)
 
 
 def original_values_json(transaction: Transaction) -> str:

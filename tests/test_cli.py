@@ -44,7 +44,7 @@ class CliTests(unittest.TestCase):
                 )
 
             self.assertEqual(result, 0)
-            self.assertTrue((output_path / "ABC.csv").exists())
+            self.assertTrue(next(output_path.rglob("ABC.csv")).exists())
             self.assertIn("Updated 1 CSV file", output.getvalue())
 
     def test_default_output_directory_is_data(self):
@@ -60,7 +60,9 @@ class CliTests(unittest.TestCase):
                 os.chdir(original_directory)
 
             self.assertEqual(result, 0)
-            self.assertTrue((Path(temp_dir) / "data" / "ABC.csv").exists())
+            self.assertTrue(
+                next((Path(temp_dir) / "data").rglob("ABC.csv")).exists()
+            )
 
 
 if __name__ == "__main__":
