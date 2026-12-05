@@ -125,6 +125,101 @@ class QuestradeParserTests(unittest.TestCase):
                 ]
         self.assertEqual(len(transactions), 1)
 
+    def test_description_links_reinvestments_and_dividends_to_trade_symbol(self):
+        result = self.parse_rows(
+            row(
+                "REI", "A123456",
+                "ACME CORPORATION REINV@U$10.0000 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+            row(
+                "DIV", "A123456",
+                "ACME CORPORATION CASH DIV ON 10 SHS REC 01/01/24 PAY 01/02/24",
+                0, 0, 0, 0, 10, "Dividends",
+            ),
+            row(
+                "Buy", "ACME", "ACME CORPORATION WE ACTED AS AGENT",
+                10, 10, -100, -1, -101, "Trades",
+            ),
+        )
+
+        self.assertEqual(result.issues, [])
+        self.assertEqual([item.symbol for item in result.transactions], ["ACME"] * 3)
+        self.assertEqual(result.transactions[0].original_values["values"][3], "A123456")
+
+        with tempfile.TemporaryDirectory() as output_dir:
+            files = export_transactions(result.transactions, output_dir)
+            self.assertEqual([path.name for path in files], ["ACME.csv"])
+            with files[0].open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            transactions = [item for item in rows if item["record_kind"] == "transaction"]
+            buy_summary = next(
+                item for item in rows if item["summary_label"] == "Buy activity (excludes DRIP)"
+            )
+            self.assertEqual(len(transactions), 3)
+            self.assertEqual(buy_summary["trade_amount"], "-100")
+
+    def test_ambiguous_security_matches_are_not_merged(self):
+        result = self.parse_rows(
+            row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row("Buy", "ACMEX", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row(
+                "REI", "A123456", "ACME CORP REINV@U$10.00 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+        )
+
+        self.assertEqual(result.transactions[-1].symbol, "A123456")
+        self.assertEqual(len(result.issues), 1)
+        self.assertIn("ambiguous security description", result.issues[0].message)
+
+    def test_does_not_match_other_accounts_currencies_or_partial_names(self):
+        result = self.parse_rows(
+            row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row(
+                "REI", "A123456", "ACME CORP REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment", account="ACCT-2",
+            ),
+            row(
+                "REI", "A123456", "ACME CORP REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment", currency="CAD",
+            ),
+            row(
+                "REI", "A123456", "ACME CORP PREFERRED REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+        )
+        self.assertEqual([item.symbol for item in result.transactions[1:]], ["A123456"] * 3)
+
+    def test_multiple_security_ids_for_one_trade_symbol_are_not_merged(self):
+        result = self.parse_rows(
+            row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row(
+                "REI", "A123456", "ACME CORP REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+            row(
+                "REI", "A654321", "ACME CORP REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+        )
+        self.assertEqual([item.symbol for item in result.transactions[1:]], ["A123456", "A654321"])
+        self.assertEqual(len(result.issues), 2)
+
+    def test_only_remaps_rows_whose_own_description_matches(self):
+        result = self.parse_rows(
+            row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row(
+                "REI", "A123456", "ACME CORP REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+            row(
+                "REI", "A123456", "ACME CORP PREFERRED REINV@U$10 REC 01/01/24 PAY 01/02/24",
+                1, 0, 0, 0, -10, "Dividend reinvestment",
+            ),
+        )
+        self.assertEqual([item.symbol for item in result.transactions], ["ACME", "ACME", "A123456"])
+
 
 if __name__ == "__main__":
     unittest.main()

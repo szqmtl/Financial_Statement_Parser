@@ -1,7 +1,8 @@
 """Parser for Questrade Activities CSV files."""
 
 import csv
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,9 @@ from .parser import (
 )
 
 BROKER = "Questrade"
+SECURITY_ID = re.compile(r"[A-Z][0-9]{6}")
+EVENT_DESCRIPTION = re.compile(r"^(.+?)\s+(?:CASH DIV ON\b|DIST ON\b|REINV@)", re.IGNORECASE)
+TRADE_DESCRIPTION_SUFFIX = " WE ACTED AS AGENT"
 REQUIRED_HEADERS = {
     "Transaction Date",
     "Settlement Date",
@@ -58,6 +62,78 @@ def _original(headers: Sequence[str], row: dict[str, str]) -> OriginalValues:
         "headers": list(headers),
         "values": [row.get(header, "") for header in headers],
     }
+
+
+def _company_name(description: str, *, trade: bool) -> str:
+    """Extract the exact instrument name from recognized Questrade descriptions."""
+
+    if trade:
+        if not description.upper().endswith(TRADE_DESCRIPTION_SUFFIX):
+            return ""
+        name = description[: -len(TRADE_DESCRIPTION_SUFFIX)]
+    else:
+        match = EVENT_DESCRIPTION.match(description)
+        if not match:
+            return ""
+        name = match.group(1)
+    return " ".join(name.split()).casefold()
+
+
+def _resolve_security_symbols(
+    transactions: list[Transaction], issues: list[ParseIssue]
+) -> None:
+    """Resolve unambiguous Questrade security IDs using same-account trades."""
+
+    trade_symbols: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    events: dict[tuple[str, str, str], list[Transaction]] = defaultdict(list)
+
+    for transaction in transactions:
+        if not transaction.account_id or not transaction.symbol:
+            continue
+        original = transaction.original_values
+        fields = dict(zip(original.get("headers", []), original.get("values", [])))
+        activity = fields.get("Activity Type", "").strip()
+        if activity == "Trades":
+            name = _company_name(transaction.description, trade=True)
+            if name:
+                trade_symbols[(transaction.account_id, transaction.currency, name)].add(
+                    transaction.symbol
+                )
+        elif (
+            activity in {"Dividends", "Dividend reinvestment"}
+            and SECURITY_ID.fullmatch(transaction.symbol)
+        ):
+            name = _company_name(transaction.description, trade=False)
+            if name:
+                events[(transaction.account_id, transaction.currency, name)].append(transaction)
+
+    candidates: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    reverse_candidates: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for (account, currency, name), matching_events in events.items():
+        for transaction in matching_events:
+            for ticker in trade_symbols.get((account, currency, name), set()):
+                candidates[(account, currency, transaction.symbol)].add(ticker)
+                reverse_candidates[(account, currency, ticker)].add(transaction.symbol)
+
+    for (account, currency, name), matching_events in events.items():
+        for transaction in matching_events:
+            if not trade_symbols.get((account, currency, name)):
+                continue
+            options = candidates.get((account, currency, transaction.symbol), set())
+            if len(options) == 1:
+                ticker = next(iter(options))
+                if len(reverse_candidates[(account, currency, ticker)]) == 1:
+                    transaction.symbol = ticker
+                    continue
+            if options:
+                issues.append(
+                    ParseIssue(
+                        transaction.source_reference,
+                        "Questrade Activities",
+                        "ambiguous security description matches multiple symbols or IDs; "
+                        "original symbol retained",
+                    )
+                )
 
 
 def _build_transaction(
@@ -221,6 +297,8 @@ def parse_questrade_file(path: str | Path) -> ParseResult:
                 transactions.append(transaction)
             except ValueError as error:
                 issues.append(ParseIssue(reference, "Questrade Activities", str(error)))
+
+    _resolve_security_symbols(transactions, issues)
 
     duplicate_counts = Counter(
         (
