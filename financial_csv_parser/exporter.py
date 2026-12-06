@@ -351,6 +351,64 @@ def _identity_namespace(broker: str, account_id: str, source_document_id: str) -
     return f"{broker_name}-{digest}"
 
 
+def flag_existing_duplicates(
+    transactions: list[Transaction], output_dir: Union[str, Path]
+) -> int:
+    """Flag ambiguous duplicates against the matching flat and partitioned output files."""
+
+    output = Path(output_dir)
+    if not output.is_dir():
+        return 0
+
+    existing_by_path: dict[Path, list[dict[str, str]]] = {}
+    confirmed_duplicates = 0
+    for transaction in transactions:
+        if not transaction.broker or not transaction.account_id:
+            continue
+        file_name = f"{_filename(transaction.symbol) if transaction.symbol else 'account_level'}.csv"
+        namespace = _identity_namespace(transaction.broker, transaction.account_id, "")
+        candidates = (output / namespace / file_name, output / file_name)
+        incoming = _record(transaction)
+        incoming_key = _duplicate_key(incoming)
+        incoming_overlap_key = _cross_format_key(incoming)
+        found_confirmed = False
+        found_possible = False
+        for path in candidates:
+            if not path.is_file():
+                continue
+            if path not in existing_by_path:
+                existing_by_path[path] = _existing_transactions(path)
+            for record in existing_by_path[path]:
+                if (record["broker"], record["account_id"]) != (
+                    transaction.broker,
+                    transaction.account_id,
+                ):
+                    continue
+                if _duplicate_key(record) == incoming_key:
+                    same_source = (
+                        transaction.source_document_id
+                        and transaction.source_reference
+                        and record["source_document_id"] == transaction.source_document_id
+                        and record["source_reference"] == transaction.source_reference
+                    )
+                    if same_source:
+                        found_confirmed = True
+                    else:
+                        found_possible = True
+                elif (
+                    record["source_format"]
+                    and transaction.source_format
+                    and record["source_format"] != transaction.source_format
+                    and _cross_format_key(record) == incoming_overlap_key
+                ):
+                    found_possible = True
+        if found_confirmed:
+            confirmed_duplicates += 1
+        if found_possible:
+            transaction.possible_duplicate = True
+    return confirmed_duplicates
+
+
 def _check_existing_identity(
     existing: list[dict[str, str]], incoming: list[Transaction], path: Path
 ) -> None:

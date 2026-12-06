@@ -376,9 +376,12 @@ def parse_questrade_pdf(path: str | Path) -> ParseResult:
     issues: list[ParseIssue] = []
     page_words: list[list[dict[str, Any]]] = []
 
-    with pdfplumber.open(source) as pdf:
-        for page in pdf.pages:
-            page_words.append(page.extract_words(x_tolerance=2, y_tolerance=3) or [])
+    try:
+        with pdfplumber.open(source) as pdf:
+            for page in pdf.pages:
+                page_words.append(page.extract_words(x_tolerance=2, y_tolerance=3) or [])
+    except pdfplumber.utils.exceptions.PdfminerException as error:
+        raise ValueError(f"could not extract text from PDF: {error}") from error
 
     if not any(page_words):
         raise UnsupportedFormatError(

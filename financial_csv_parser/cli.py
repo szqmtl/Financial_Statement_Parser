@@ -1,22 +1,106 @@
 """Command-line entry point for parsing and exporting activity statements."""
 
 import argparse
+from collections import Counter, defaultdict
 import sys
 from pathlib import Path
 from typing import Optional
 
-from .exporter import export_transactions
+from .exporter import export_transactions, flag_existing_duplicates
 from .models import Transaction
 from .parser import ParseIssue, UnsupportedFormatError, parse_file
 
 
-def _preview(transactions: list[Transaction], issues: list[ParseIssue]) -> None:
+SUPPORTED_INPUT_SUFFIXES = {".csv", ".pdf"}
+
+
+def _input_files(inputs: list[Path]) -> list[Path]:
+    """Expand folders recursively and preserve each explicitly supplied file."""
+
+    discovered: list[Path] = []
+    for path in inputs:
+        if path.is_dir():
+            discovered.extend(
+                sorted(
+                    (
+                        item
+                        for item in path.rglob("*")
+                        if item.is_file()
+                        and item.suffix.casefold() in SUPPORTED_INPUT_SUFFIXES
+                    ),
+                    key=lambda item: str(item).casefold(),
+                )
+            )
+        else:
+            discovered.append(path)
+    unique_paths: list[Path] = []
+    seen: set[Path] = set()
+    for path in discovered:
+        resolved = path.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique_paths.append(path)
+    return unique_paths
+
+
+def _batch_duplicate_key(transaction: Transaction) -> tuple[object, ...]:
+    """Return normalized fields used to flag duplicate candidates across files."""
+
+    return (
+        transaction.date,
+        transaction.type,
+        transaction.broker,
+        transaction.account_id,
+        transaction.is_drip,
+        transaction.symbol,
+        transaction.quantity,
+        transaction.price,
+        transaction.trade_amount,
+        transaction.currency,
+        transaction.fees,
+        transaction.fee_currency,
+        transaction.taxes,
+        transaction.tax_currency,
+        transaction.description,
+    )
+
+
+def _batch_overlap_key(transaction: Transaction) -> tuple[object, ...]:
+    """Return fields for spotting possible CSV/PDF overlaps with different descriptions."""
+
+    return _batch_duplicate_key(transaction)[:-1]
+
+
+def _flag_batch_duplicates(transactions: list[Transaction]) -> None:
+    """Flag exact duplicates and possible cross-format overlaps in a batch."""
+
+    duplicate_counts = Counter(_batch_duplicate_key(item) for item in transactions)
+    formats_by_overlap: dict[tuple[object, ...], set[str]] = defaultdict(set)
+    for item in transactions:
+        if item.source_format:
+            formats_by_overlap[_batch_overlap_key(item)].add(item.source_format)
+    for item in transactions:
+        item.possible_duplicate = item.possible_duplicate or (
+            duplicate_counts[_batch_duplicate_key(item)] > 1
+            or (
+                len(formats_by_overlap[_batch_overlap_key(item)]) > 1
+                and bool(item.source_format)
+            )
+        )
+
+
+def _preview(
+    transactions: list[Transaction],
+    issues: list[ParseIssue],
+    confirmed_duplicates: int = 0,
+) -> None:
     """Print a concise validation preview of parsed records."""
 
     print(f"Valid transactions: {len(transactions)}")
     print(f"Rows needing review: {len(issues)}")
     duplicates = sum(transaction.possible_duplicate for transaction in transactions)
     print(f"Rows flagged as possible duplicates: {duplicates}")
+    print(f"Confirmed duplicates already in output: {confirmed_duplicates}")
     print("\nPreview:")
     for item in transactions[:10]:
         quantity = "" if item.quantity is None else f" {item.quantity}"
@@ -39,12 +123,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="financial-csv-parser",
         description=(
-            "Preview and export transactions from an Interactive Brokers Activity "
-            "Statement, Questrade Activities CSV, or text-based Questrade PDF statement."
+            "Preview and export transactions from one or more Interactive Brokers CSV, "
+            "Questrade CSV, or text-based Questrade PDF statements."
         ),
     )
     parser.add_argument(
-        "input", type=Path, help="path to a supported CSV or text-based Questrade PDF statement"
+        "input",
+        type=Path,
+        nargs="+",
+        help="one or more supported CSV/PDF paths or folders to scan recursively",
     )
     parser.add_argument(
         "--output-dir", type=Path, default=Path("data"), help="export directory (default: data)"
@@ -60,12 +147,47 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        result = parse_file(args.input)
-        _preview(result.transactions, result.issues)
-        if not result.transactions:
+        input_files = _input_files(args.input)
+        if not input_files:
+            raise ValueError("no CSV or PDF files were found in the supplied folders")
+        transactions: list[Transaction] = []
+        issues: list[ParseIssue] = []
+        failures: list[tuple[Path, str]] = []
+        for input_file in input_files:
+            try:
+                result = parse_file(input_file)
+            except (OSError, ValueError) as error:
+                failures.append((input_file, str(error)))
+                continue
+            transactions.extend(result.transactions)
+            issues.extend(result.issues)
+            print(
+                f"{input_file}: {len(result.transactions)} transaction(s), "
+                f"{len(result.issues)} row(s) needing review"
+            )
+        if failures:
+            print("\nFiles that could not be parsed:", file=sys.stderr)
+            for input_file, message in failures:
+                print(f"  {input_file}: {message}", file=sys.stderr)
+        if not transactions:
             print("No valid transactions to export.", file=sys.stderr)
-            return 1
-        if not args.yes:
+            return 1 if not failures else 2
+        _flag_batch_duplicates(transactions)
+        confirmed_duplicates = flag_existing_duplicates(transactions, args.output_dir)
+        _preview(transactions, issues, confirmed_duplicates)
+        if failures:
+            question = (
+                f"\n{len(failures)} file(s) failed. Export transactions from the "
+                "successfully parsed files? [y/N] "
+            )
+            try:
+                answer = input(question).strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in {"y", "yes"}:
+                print("Export cancelled.")
+                return 0
+        elif not args.yes:
             try:
                 answer = input("\nExport these transactions? [y/N] ").strip().lower()
             except EOFError:
@@ -74,7 +196,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print("Export cancelled.")
                 return 0
         files = export_transactions(
-            result.transactions, args.output_dir, overwrite=args.overwrite
+            transactions, args.output_dir, overwrite=args.overwrite
         )
         print(f"\nUpdated {len(files)} CSV file(s) in {args.output_dir}:")
         for path in files:
