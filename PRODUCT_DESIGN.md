@@ -6,7 +6,7 @@ Help investors turn brokerage activity statements into clear, auditable transact
 
 ## Main functions
 
-1. **Import** — Accept a supported CSV or PDF file and identify or ask the user to select its format.
+1. **Import** — Accept one or more CSV or PDF files, or a folder of reports, and identify or ask the user to select each file's supported format.
 2. **Parse and normalize** — Convert supported transactions into a consistent record while retaining original values and source-row or PDF page references.
 3. **Validate** — Check required fields and report malformed or unsupported rows with actionable details. Show a preview before export.
 4. **Preserve transaction history** — Keep all parsed transactions, including DRIP-related operations and corporate actions. When appending to an existing symbol file, remove confirmed duplicate records while retaining the first occurrence and its source reference. Do not silently merge transactions from different accounts or institutions, or records whose account identity cannot be established.
@@ -14,6 +14,7 @@ Help investors turn brokerage activity statements into clear, auditable transact
 6. **Retain account-level activity** — Export transactions without a symbol, such as deposits and withdrawals, to a separate account-level CSV rather than dropping them.
 7. **Import Questrade activities** — Support trades, dividends, fees, reported taxes, dividend reinvestments, and account-level activities when their meaning is clear. Preserve cash in lieu (`CIL`), stock mergers (`MGR`), and reversals (`REV`) as separate corporate-action records; do not automatically pair or remove reversals. Exclude these corporate actions from buy/sell summaries. Report unrecognized or ambiguous activities for review rather than guessing.
 8. **Import Questrade historical statements** — Extract supported transactions from text-based statement PDFs, not holdings, balances, or summary totals. Report uncertain or unsupported entries for review. Flag possible overlap with CSV imports without automatically removing those records.
+9. **Batch import** — Preview the combined transactions, possible duplicates, and per-file issues before exporting. If a file fails, clearly report the failure and let the user decide whether to export transactions from the successfully parsed files. Keep broker and account identities separate.
 
 ## MVP boundaries
 

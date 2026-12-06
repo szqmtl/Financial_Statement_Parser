@@ -12,10 +12,10 @@ Start without a database or hosted services. Processing files locally keeps the 
 
 ## Processing flow
 
-1. Accept a CSV or PDF path and identify the supported format from its content; reject or ask the user to select a format when detection is inconclusive.
-2. Parse transactions with the appropriate broker- and format-specific parser into a shared transaction model. Retain original values and source-row or PDF page references.
-3. Validate records and report malformed or unsupported rows with actionable details. Flag possible duplicates in the input preview.
-4. Show a preview and validation results before export.
+1. Accept one or more CSV or PDF paths, or a folder of reports, and identify each file's supported format from its content; reject or ask the user to select a format when detection is inconclusive.
+2. Parse files sequentially with the appropriate broker- and format-specific parser into a shared transaction model. Retain original values and source-row or PDF page references.
+3. Validate records and report malformed or unsupported rows and file failures with actionable, per-file details. Flag possible duplicates across the batch and existing output in the preview.
+4. Show a combined preview and per-file validation results before export. If any file fails, require the user to explicitly choose whether to export successfully parsed files; otherwise leave output unchanged.
 5. Append transactions to one CSV per symbol and a separate account-level CSV for transactions without a symbol. Keep broker/account identities isolated, deduplicate confirmed transaction rows, and recalculate the summaries.
 
 Keep the broker-specific parser separate from the normalized model, summary calculations, and CSV exporter. Future institution formats can then supply their own parsers without changing the rest of the flow.
@@ -42,6 +42,8 @@ python -m pip install -e .
 
 Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv` or provide a Questrade PDF path. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. A single known broker/account keeps the symbol CSVs directly in the output directory; imports containing multiple identities are partitioned into stable, opaque broker/account subdirectories so different accounts are never combined. Existing CSV parsing uses Python's standard library; PDF support adds pdfplumber. Tests run with `python -m unittest discover -s tests`.
 
+Batch import should retain the existing single-file workflow while accepting multiple paths or a folder. Process each discovered report independently so a failure does not hide results from other files. Present per-file failures alongside the combined preview; `--yes` must not silently approve a partial batch after a file failure. Continue to partition output by broker and account and flag possible cross-file and CSV/PDF overlaps for review.
+
 For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then identify duplicate candidates using broker and account identity along with date, type, DRIP status, symbol, quantity, price, trade amount, currency, fees, fee currency, taxes, tax currency, and description; numeric values compare numerically. Preserve broker and account identity across exports so repeated imports can be compared. Never automatically deduplicate across brokers or accounts, or when either account identity is unknown, including legacy output without that information. A duplicate is confirmed only when its source-row reference and source-document fingerprint also match; matching transaction fields alone may describe distinct transactions, so retain and flag ambiguous matches for review. For confirmed duplicates, keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
 
 PDF and CSV records for the same activity have different source references and fingerprints. Flag possible cross-format overlaps for review, but retain them rather than automatically merging them; summaries therefore include both until the overlap is resolved.
@@ -66,6 +68,7 @@ Also test repeated exports, duplicate removal across and within imports, summary
 Test tax summaries across years and currencies, including tax rows without a symbol, and chronological ordering across appended imports, including equal timestamps and date-only entries.
 Use anonymized Questrade fixtures to test format detection, timestamps, gross and net amounts, commissions, dividends, taxes, DRIP, the three corporate-action codes, and unsupported or ambiguous activities. Test repeated imports and ensure transactions from different accounts or brokers, and legacy rows with unknown accounts, are not silently merged.
 Use anonymized text-based PDF fixtures to test transaction extraction across pages, wrapped descriptions, multiple currencies, source references, and exclusion of holdings and summary rows. Test unsupported or scanned PDFs, ambiguous entries, repeated PDF imports, and flagged CSV/PDF overlaps without automatic removal.
+Test batch imports from multiple paths and a folder, mixed formats and accounts, cross-file duplicates, and a failed file. Verify that partial export requires an explicit decision, including with `--yes`, and that declining leaves output unchanged.
 
 ## Alternative: Go
 
