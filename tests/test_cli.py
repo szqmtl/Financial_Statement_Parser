@@ -1,6 +1,8 @@
 import contextlib
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +18,24 @@ Trades,Data,Order,Stocks,USD,ABC,2024-01-02,1,10,-10,-0.5,O
 
 
 class CliTests(unittest.TestCase):
+    def test_pdf_without_dependency_reports_installation_instructions(self):
+        """Report how to install the PDF dependency instead of a traceback."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / "statement.pdf"
+            input_path.write_bytes(b"%PDF-1.4\n")
+            result = subprocess.run(
+                [sys.executable, "-S", "-m", "financial_csv_parser", str(input_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=Path(__file__).resolve().parent.parent,
+            )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("PDF support requires pdfplumber", result.stderr)
+        self.assertIn("python3 -m pip install -e .", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_previews_and_requires_confirmation_before_export(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             input_path = Path(temp_dir) / "statement.csv"

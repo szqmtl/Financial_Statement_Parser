@@ -32,7 +32,15 @@ For Questrade historical statement PDFs, use a separate parser with pdfplumber t
 
 Normalize positive PDF sell quantities to the shared model's negative-quantity convention while retaining the source-reported quantity in the original values.
 
-Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. A single known broker/account keeps the symbol CSVs directly in the output directory; imports containing multiple identities are partitioned into stable, opaque broker/account subdirectories so different accounts are never combined. Existing CSV parsing uses Python's standard library; PDF support adds pdfplumber. Tests run with `python -m unittest discover -s tests`.
+Install the project and its PDF dependency in a virtual environment from the repository root:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+```
+
+Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv` or provide a Questrade PDF path. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. A single known broker/account keeps the symbol CSVs directly in the output directory; imports containing multiple identities are partitioned into stable, opaque broker/account subdirectories so different accounts are never combined. Existing CSV parsing uses Python's standard library; PDF support adds pdfplumber. Tests run with `python -m unittest discover -s tests`.
 
 For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then identify duplicate candidates using broker and account identity along with date, type, DRIP status, symbol, quantity, price, trade amount, currency, fees, fee currency, taxes, tax currency, and description; numeric values compare numerically. Preserve broker and account identity across exports so repeated imports can be compared. Never automatically deduplicate across brokers or accounts, or when either account identity is unknown, including legacy output without that information. A duplicate is confirmed only when its source-row reference and source-document fingerprint also match; matching transaction fields alone may describe distinct transactions, so retain and flag ambiguous matches for review. For confirmed duplicates, keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
 

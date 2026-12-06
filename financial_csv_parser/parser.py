@@ -369,7 +369,15 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
     with source.open("rb") as input_file:
         signature = input_file.read(5)
     if signature == b"%PDF-":
-        from .questrade_pdf import parse_questrade_pdf
+        try:
+            from .questrade_pdf import parse_questrade_pdf
+        except ModuleNotFoundError as error:
+            if error.name != "pdfplumber":
+                raise
+            raise ValueError(
+                "PDF support requires pdfplumber. Install project dependencies with "
+                "'python3 -m pip install -e .' using the same Python interpreter."
+            ) from error
 
         return parse_questrade_pdf(source)
 
