@@ -40,10 +40,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         prog="financial-csv-parser",
         description=(
             "Preview and export transactions from an Interactive Brokers Activity "
-            "Statement or Questrade Activities CSV."
+            "Statement, Questrade Activities CSV, or text-based Questrade PDF statement."
         ),
     )
-    parser.add_argument("input", type=Path, help="path to a supported brokerage activities CSV")
+    parser.add_argument(
+        "input", type=Path, help="path to a supported CSV or text-based Questrade PDF statement"
+    )
     parser.add_argument(
         "--output-dir", type=Path, default=Path("data"), help="export directory (default: data)"
     )

@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "financial-csv-parser"
 version = "0.1.0"
-description = "Local parser for Interactive Brokers Activity Statement CSV exports"
+description = "Local parser for brokerage activity statements"
 requires-python = ">=3.9"
-dependencies = []
+dependencies = ["pdfplumber>=0.11,<1"]
 
 [tool.pyright]
 pythonVersion = "3.9"

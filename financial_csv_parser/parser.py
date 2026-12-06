@@ -346,6 +346,7 @@ def _parse_ibkr_file(path: Union[str, Path]) -> ParseResult:
                         "Account Information", {}
                     ).get("Account", "").strip()
                     transaction.source_document_id = source_document_id
+                    transaction.source_format = "ibkr_activity_csv"
                     transactions.append(transaction)
                 except ValueError as error:
                     issues.append(ParseIssue(reference, section, str(error)))
@@ -362,9 +363,16 @@ def _parse_ibkr_file(path: Union[str, Path]) -> ParseResult:
 
 
 def parse_file(path: Union[str, Path]) -> ParseResult:
-    """Detect a supported broker CSV and parse its transactions."""
+    """Detect a supported brokerage file and parse its transactions."""
 
     source = Path(path)
+    with source.open("rb") as input_file:
+        signature = input_file.read(5)
+    if signature == b"%PDF-":
+        from .questrade_pdf import parse_questrade_pdf
+
+        return parse_questrade_pdf(source)
+
     with source.open("r", encoding="utf-8-sig", newline="") as input_file:
         reader = csv.reader(input_file)
         first_row = next((row for row in reader if row), [])

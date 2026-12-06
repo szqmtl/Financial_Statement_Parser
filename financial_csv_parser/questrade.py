@@ -68,9 +68,11 @@ def _company_name(description: str, *, trade: bool) -> str:
     """Extract the exact instrument name from recognized Questrade descriptions."""
 
     if trade:
-        if not description.upper().endswith(TRADE_DESCRIPTION_SUFFIX):
-            return ""
-        name = description[: -len(TRADE_DESCRIPTION_SUFFIX)]
+        name = (
+            description[: -len(TRADE_DESCRIPTION_SUFFIX)]
+            if description.upper().endswith(TRADE_DESCRIPTION_SUFFIX)
+            else description
+        )
     else:
         match = EVENT_DESCRIPTION.match(description)
         if not match:
@@ -93,16 +95,22 @@ def _resolve_security_symbols(
         original = transaction.original_values
         fields = dict(zip(original.get("headers", []), original.get("values", [])))
         activity = fields.get("Activity Type", "").strip()
-        if activity == "Trades":
+        if activity == "Trades" or (
+            transaction.source_format == "questrade_historical_pdf"
+            and transaction.type in {"buy", "sell"}
+        ):
             name = _company_name(transaction.description, trade=True)
             if name:
                 trade_symbols[(transaction.account_id, transaction.currency, name)].add(
                     transaction.symbol
                 )
         elif (
-            activity in {"Dividends", "Dividend reinvestment"}
-            and SECURITY_ID.fullmatch(transaction.symbol)
-        ):
+            activity in {"Dividends", "Dividend reinvestment", "DIV", "dividend"}
+            or (
+                transaction.source_format == "questrade_historical_pdf"
+                and transaction.type == "dividend"
+            )
+        ) and SECURITY_ID.fullmatch(transaction.symbol):
             name = _company_name(transaction.description, trade=False)
             if name:
                 events[(transaction.account_id, transaction.currency, name)].append(transaction)
@@ -294,6 +302,7 @@ def parse_questrade_file(path: str | Path) -> ParseResult:
             try:
                 transaction = _build_transaction(row, headers, reference)
                 transaction.source_document_id = source_document_id
+                transaction.source_format = "questrade_activity_csv"
                 transactions.append(transaction)
             except ValueError as error:
                 issues.append(ParseIssue(reference, "Questrade Activities", str(error)))

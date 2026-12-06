@@ -21,6 +21,7 @@ CSV_FIELDS = [
     "broker",
     "account_id",
     "source_document_id",
+    "source_format",
     "quantity",
     "price",
     "trade_amount",
@@ -53,6 +54,7 @@ def _record(transaction: Transaction) -> dict[str, str]:
         "broker": transaction.broker,
         "account_id": transaction.account_id,
         "source_document_id": transaction.source_document_id,
+        "source_format": transaction.source_format,
         "quantity": _decimal_text(transaction.quantity),
         "price": _decimal_text(transaction.price),
         "trade_amount": _decimal_text(transaction.trade_amount),
@@ -88,6 +90,7 @@ def _summary(
         "broker": "",
         "account_id": "",
         "source_document_id": "",
+        "source_format": "",
         "quantity": "",
         "price": "",
         "trade_amount": _decimal_text(amount),
@@ -183,15 +186,67 @@ def _duplicate_key(record: dict[str, str]) -> tuple[object, ...]:
     )
 
 
+def _cross_format_key(record: dict[str, str]) -> tuple[object, ...]:
+    """Match likely CSV/PDF overlaps without using source-specific descriptions."""
+
+    return tuple(
+        value
+        for key, value in zip(
+            (
+                "date",
+                "type",
+                "broker",
+                "account_id",
+                "is_drip",
+                "symbol",
+                "quantity",
+                "price",
+                "trade_amount",
+                "currency",
+                "fees",
+                "fee_currency",
+                "taxes",
+                "tax_currency",
+            ),
+            _duplicate_key(record),
+        )
+    )
+
+
 def _existing_transactions(path: Path) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8", newline="") as input_file:
         reader = csv.DictReader(input_file)
         legacy_schemas = {
             tuple(CSV_FIELDS),
+            tuple(field for field in CSV_FIELDS if field != "source_format"),
             tuple(
                 field
                 for field in CSV_FIELDS
                 if field not in {"broker", "account_id", "source_document_id"}
+            ),
+            tuple(
+                field
+                for field in CSV_FIELDS
+                if field
+                not in {
+                    "broker",
+                    "account_id",
+                    "source_document_id",
+                    "source_format",
+                }
+            ),
+            tuple(
+                field
+                for field in CSV_FIELDS
+                if field
+                not in {
+                    "broker",
+                    "account_id",
+                    "source_document_id",
+                    "source_format",
+                    "taxes",
+                    "tax_currency",
+                }
             ),
             tuple(
                 field
@@ -245,13 +300,19 @@ def _merge_transactions(
         records.append(record)
 
     match_counts: dict[tuple[object, ...], int] = defaultdict(int)
+    cross_format_counts: dict[tuple[object, ...], set[str]] = defaultdict(set)
     for record in records:
         if record["broker"] and record["account_id"]:
             match_counts[_duplicate_key(record)] += 1
+            cross_format_counts[_cross_format_key(record)].add(record["source_format"])
     for record in records:
         if record["broker"] and record["account_id"]:
             record["possible_duplicate"] = str(
                 match_counts[_duplicate_key(record)] > 1
+                or (
+                    len(cross_format_counts[_cross_format_key(record)]) > 1
+                    and bool(record["source_format"])
+                )
             ).lower()
     return records
 

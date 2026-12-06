@@ -9,6 +9,7 @@ class OriginalValues(TypedDict, total=False):
     section: str
     headers: list[str]
     values: list[str]
+    source_text: str
 
 
 @dataclass
@@ -28,6 +29,7 @@ class Transaction:
     broker: str = ""
     account_id: str = ""
     source_document_id: str = ""
+    source_format: str = ""
     symbol: str = ""
     description: str = ""
     source_reference: str = ""
