@@ -5,14 +5,15 @@
 - **Python** for quick iteration and its data-processing ecosystem.
 - Python's **`argparse`**, **`csv`**, **`decimal`**, and date-handling modules for a dependency-free command-line interface, CSV processing, and precise financial values.
 - Python dataclasses and explicit validation for normalized transaction records.
+- **pdfplumber** for local, position-aware extraction from text-based Questrade statement PDFs.
 - **`unittest`** for parser, validation, summary, and export tests.
 
 Start without a database or hosted services. Processing files locally keeps the MVP simple and avoids uploading financial data. Add SQLite later if persistent import history becomes a requirement.
 
 ## Processing flow
 
-1. Accept a CSV path and identify the supported Interactive Brokers Activity Statement or Questrade Activities format by its headers; reject or ask the user to select a format when detection is inconclusive.
-2. Parse rows with the appropriate broker-specific parser into a shared transaction model. Retain original values and source-row references.
+1. Accept a CSV or PDF path and identify the supported format from its content; reject or ask the user to select a format when detection is inconclusive.
+2. Parse transactions with the appropriate broker- and format-specific parser into a shared transaction model. Retain original values and source-row or PDF page references.
 3. Validate records and report malformed or unsupported rows with actionable details. Flag possible duplicates in the input preview.
 4. Show a preview and validation results before export.
 5. Append transactions to one CSV per symbol and a separate account-level CSV for transactions without a symbol. Keep broker/account identities isolated, deduplicate confirmed transaction rows, and recalculate the summaries.
@@ -27,9 +28,13 @@ Questrade dividend and reinvestment rows can use internal security IDs rather th
 
 Represent `CIL` (cash in lieu), `MGR` (stock merger), and `REV` (reversal) as distinct corporate-action types, preserving their signed amounts, quantities, symbols, and descriptions where present. Do not treat them as ordinary buys or sells or automatically pair reversals with other records. Activities without a symbol go to the account-level file.
 
-Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. A single known broker/account keeps the symbol CSVs directly in the output directory; imports containing multiple identities are partitioned into stable, opaque broker/account subdirectories so different accounts are never combined. The implementation uses Python's standard library so local parsing requires no third-party packages; tests run with `python -m unittest discover -s tests`.
+For Questrade historical statement PDFs, use a separate parser with pdfplumber to identify the transaction table and extract columns by position, including wrapped descriptions and tables spanning pages. Map transaction and settlement dates, activity type, symbol, quantity, price, gross amount, commission, net amount, and currency where unambiguous. Use gross amounts and separate commissions consistently with CSV imports; retain settlement dates, net amounts, and source text for audit. Preserve the document fingerprint, page number, and a stable row reference. Extract broker and account identity when reliably available, applying the existing account-isolation rules. Ignore holdings, opening and closing balances, and statement summary totals; report unsupported layouts, unextractable text, and ambiguous or malformed entries rather than guessing. Do not send statements to external services or use OCR in this scope.
+
+Run the CLI from the repository root with `python -m financial_csv_parser path/to/statement.csv`. It previews parsed rows and asks for confirmation before writing CSV files to `data/`. Use `--output-dir PATH` to choose another destination, `--yes` to skip confirmation, and `--overwrite` to replace rather than append to existing output files. A single known broker/account keeps the symbol CSVs directly in the output directory; imports containing multiple identities are partitioned into stable, opaque broker/account subdirectories so different accounts are never combined. Existing CSV parsing uses Python's standard library; PDF support adds pdfplumber. Tests run with `python -m unittest discover -s tests`.
 
 For each destination file, load existing transaction rows and ignore prior summary rows. Append incoming records, then identify duplicate candidates using broker and account identity along with date, type, DRIP status, symbol, quantity, price, trade amount, currency, fees, fee currency, taxes, tax currency, and description; numeric values compare numerically. Preserve broker and account identity across exports so repeated imports can be compared. Never automatically deduplicate across brokers or accounts, or when either account identity is unknown, including legacy output without that information. A duplicate is confirmed only when its source-row reference and source-document fingerprint also match; matching transaction fields alone may describe distinct transactions, so retain and flag ambiguous matches for review. For confirmed duplicates, keep the first occurrence and its source reference. Rebuild summaries from the resulting transaction list, and write through a temporary file before replacing the destination.
+
+PDF and CSV records for the same activity have different source references and fingerprints. Flag possible cross-format overlaps for review, but retain them rather than automatically merging them; summaries therefore include both until the overlap is resolved.
 
 For symbol files, sort the deduplicated transactions chronologically, oldest first, using the transaction timestamp when available and the date otherwise. Use a stable sort so equal dates or timestamps retain their order in the combined list: existing rows first, followed by incoming rows in source order. Do not invent a time for date-only records.
 
@@ -50,6 +55,7 @@ Use representative IB CSV fixtures to test parsing and source references, malfor
 Also test repeated exports, duplicate removal across and within imports, summary refresh, the default `data/` directory, and explicit overwrite behavior.
 Test tax summaries across years and currencies, including tax rows without a symbol, and chronological ordering across appended imports, including equal timestamps and date-only entries.
 Use anonymized Questrade fixtures to test format detection, timestamps, gross and net amounts, commissions, dividends, taxes, DRIP, the three corporate-action codes, and unsupported or ambiguous activities. Test repeated imports and ensure transactions from different accounts or brokers, and legacy rows with unknown accounts, are not silently merged.
+Use anonymized text-based PDF fixtures to test transaction extraction across pages, wrapped descriptions, multiple currencies, source references, and exclusion of holdings and summary rows. Test unsupported or scanned PDFs, ambiguous entries, repeated PDF imports, and flagged CSV/PDF overlaps without automatic removal.
 
 ## Alternative: Go
 
