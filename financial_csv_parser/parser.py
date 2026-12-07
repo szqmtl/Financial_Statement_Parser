@@ -403,6 +403,11 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
     if first_row[:4] == ["Statement", "Header", "Field Name", "Field Value"]:
         return _parse_ibkr_file(source)
 
+    from .bmo import is_bmo_metadata, parse_bmo_file
+
+    if is_bmo_metadata(first_row):
+        return parse_bmo_file(source)
+
     from .questrade import parse_questrade_file
 
     return parse_questrade_file(source)
