@@ -1,0 +1,93 @@
+# Financial Statement Parser: User Manual
+
+## What it does
+
+The parser processes brokerage statements locally, previews transactions and validation issues, and exports transaction CSVs and summaries. It supports:
+
+- Interactive Brokers (IBKR) Activity Statement CSVs and text-based PDFs.
+- Questrade Activities CSVs and text-based historical statement PDFs.
+- BMO transaction CSVs with the filter line and column headers from the supported export format.
+
+Not every activity or statement layout is supported. Review the validation details: unsupported or malformed rows may be omitted. Scanned PDFs requiring OCR are not supported.
+
+## Installation
+
+Install Python 3.9 or later. From the project root, create a virtual environment and install the project and its dependencies:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+```
+
+On Windows, activate the environment with `.venv\Scripts\activate` instead. Repeat the activation step when opening a new terminal. To see the available options:
+
+```sh
+python -m financial_csv_parser --help
+```
+
+## Import statements
+
+From the project root, import one report:
+
+```sh
+python -m financial_csv_parser path/to/statement.csv
+```
+
+Import multiple files, including CSVs and PDFs, or scan a folder recursively:
+
+```sh
+python -m financial_csv_parser path/to/statement.csv path/to/statement.pdf
+python -m financial_csv_parser path/to/reports
+```
+
+Quote paths containing spaces. Folder scans include CSV and PDF files in subfolders, so keep unrelated or previously exported CSVs outside the input folder. The parser detects each file's format automatically.
+
+The preview shows per-file results, transaction and issue counts, duplicate counts, the first ten transactions, and validation details. Enter `y` or `yes` to export; any other response cancels. A row needing review may have been skipped or may be a valid transaction with a warning, so read its message and check the source.
+
+If a file cannot be parsed, the program lists the failure and asks separately whether to export transactions from the successfully parsed files. This confirmation is required even with `--yes`. A file with row-level issues is not necessarily a failed file.
+
+## Output options
+
+By default, output goes to `data/` relative to the current working directory. To choose another directory:
+
+```sh
+python -m financial_csv_parser path/to/reports --output-dir path/to/output
+```
+
+Use `--yes` to skip the normal confirmation when no files fail. Use `--overwrite` to replace the affected destination files instead of appending to them:
+
+```sh
+python -m financial_csv_parser path/to/statement.csv --output-dir path/to/output --yes
+python -m financial_csv_parser path/to/statement.csv --output-dir path/to/output --overwrite
+```
+
+`--overwrite` can discard existing transactions in affected files; back up output first. It does not clear unrelated files in the output directory.
+
+## Reading the exports
+
+The program creates one CSV per symbol and an `account_level.csv` for transactions without a symbol. Broker and account identities are kept separate. Depending on existing output and the accounts imported, files may be directly under the output directory or in broker/account subdirectories with opaque identifiers. The program prints the paths it updates.
+
+Symbol transactions are sorted oldest first. Rows with equal dates or timestamps retain their order; records without a usable date appear last. Exported fields include the broker and account, transaction values, source reference, original values, and duplicate flag. Summary rows are identified by `record_kind` and `summary_label`.
+
+Summaries show buy and sell activity excluding DRIP transactions, dividends, fees, and reported withholding taxes. Totals are separated by currency, and tax totals by year. Taxes are amounts reported by the broker, **not tax owed**. No currency conversion, capital gains, cost basis, or investment performance is calculated.
+
+For BMO trades and reinvestments, the reported total's meaning is not verified: trade amount and fees are left blank and a warning is shown. These unknown amounts are not included in buy/sell totals; the reported total remains in `original_values`.
+
+## Duplicates and review
+
+By default, imports append to existing output and recalculate summaries. A repeated transaction is removed automatically only when its matching transaction fields, known broker/account, source-document fingerprint, and source reference confirm the same source row. Records with unknown account identity are not automatically deduplicated.
+
+Possible duplicates, including potential CSV/PDF overlaps, are flagged rather than automatically removed. Detection is not guaranteed to find every overlap; retained duplicates are included in summaries. Check flagged records and their sources before relying on totals. Keep original statements and review or reconcile output separately; the CLI does not offer an interactive duplicate-resolution editor.
+
+Questrade security IDs may be matched to trade symbols when an unambiguous match exists within an import. Unmatched or ambiguous IDs can remain separate in the output.
+
+## Troubleshooting
+
+- **Unsupported format or unexpected headers:** Check that the input is one of the supported brokerage export formats and has not been edited.
+- **PDF dependency missing:** Activate the virtual environment and run `python -m pip install -e .` with the same Python interpreter used to run the CLI.
+- **No valid transactions:** Check the per-file errors and validation details; a report may contain only unsupported rows or an unsupported layout.
+- **Cannot append because account identity differs or is unknown:** Preserve the existing files and use a separate `--output-dir`. Review the output before using `--overwrite`.
+- **Unexpected or invalid output format:** Use a fresh output directory rather than replacing or editing existing records blindly.
+
+Statements and exported CSVs contain sensitive financial information. Store them securely and review them before sharing.
