@@ -5,7 +5,7 @@
 - **Python** for quick iteration and its data-processing ecosystem.
 - Python's **`argparse`**, **`csv`**, **`decimal`**, and date-handling modules for a dependency-free command-line interface, CSV processing, and precise financial values.
 - Python dataclasses and explicit validation for normalized transaction records.
-- **pdfplumber** for local, position-aware extraction from text-based Questrade statement PDFs.
+- **pdfplumber** for local, position-aware extraction from text-based IBKR and Questrade statement PDFs.
 - **`unittest`** for parser, validation, summary, and export tests.
 
 Start without a database or hosted services. Processing files locally keeps the MVP simple and avoids uploading financial data. Add SQLite later if persistent import history becomes a requirement.
@@ -21,6 +21,8 @@ Start without a database or hosted services. Processing files locally keeps the 
 Keep the broker-specific parser separate from the normalized model, summary calculations, and CSV exporter. Future institution formats can then supply their own parsers without changing the rest of the flow.
 
 The MVP recognizes the `Trades`, `Deposits & Withdrawals`, `Dividends`, `Withholding Tax`, `Commission Adjustments`, and `Details of Fees And Charges` sections of an IBKR Activity Statement. Known summary/report sections are ignored; unrecognized data rows are reported as unsupported and not imported. Aggregate `Commissions` in the fee-details section are omitted when per-trade commission values are available, preventing double counting. Transaction `Code` values are retained in the original row data; code `R` marks a dividend-reinvestment (DRIP) trade.
+
+For text-based IBKR Activity Statement PDFs, use a separate parser with pdfplumber, identifying the statement and transaction sections from their content and extracting rows using their positions and headers. Map identifiable trades, dividends, withholding taxes, and deposits and withdrawals into the shared model, preserving currency, signs, source text, document fingerprint, page number, and stable row reference. Keep trade proceeds, fees, and taxes separate, and preserve DRIP indicators when explicitly available. Extract account identity only when reliable and apply the existing account-isolation rules. Ignore holdings and summary totals; report unsupported sections, layouts, malformed or ambiguous rows, and unextractable text instead of guessing. Process locally without OCR; verify layouts across statement years rather than assuming they are identical.
 
 For Questrade Activities CSVs, use a separate parser and validate the expected headers, including transaction and settlement dates, action, activity type, symbol, amounts, currency, and account information. Use `Transaction Date` for chronological ordering and retain `Settlement Date` and the original row for audit. Parse the observed 12-hour timestamps without inventing a timezone. Map confirmed trades using `Gross Amount` as the trade amount and `Commission` separately; preserve `Net Amount` in the original values. Map confirmed dividends, fees, taxes, and reinvestments to the shared model; mark confirmed DRIP records so they are excluded from buy/sell summaries. Validate the meaning and signs of activity fields before mapping them, and report unknown or ambiguous rows instead of guessing.
 
@@ -68,6 +70,7 @@ Also test repeated exports, duplicate removal across and within imports, summary
 Test tax summaries across years and currencies, including tax rows without a symbol, and chronological ordering across appended imports, including equal timestamps and date-only entries.
 Use anonymized Questrade fixtures to test format detection, timestamps, gross and net amounts, commissions, dividends, taxes, DRIP, the three corporate-action codes, and unsupported or ambiguous activities. Test repeated imports and ensure transactions from different accounts or brokers, and legacy rows with unknown accounts, are not silently merged.
 Use anonymized text-based PDF fixtures to test transaction extraction across pages, wrapped descriptions, multiple currencies, source references, and exclusion of holdings and summary rows. Test unsupported or scanned PDFs, ambiguous entries, repeated PDF imports, and flagged CSV/PDF overlaps without automatic removal.
+Use anonymized IBKR PDF fixtures representing supported statement years to test format detection, trades, dividends, withholding taxes, account-level activity, currencies, source references, and exclusion of holdings and totals. Test changed layouts, unextractable text, repeated imports, and CSV/PDF overlap warnings without automatic removal.
 Test batch imports from multiple paths and a folder, mixed formats and accounts, cross-file duplicates, and a failed file. Verify that partial export requires an explicit decision, including with `--yes`, and that declining leaves output unchanged.
 
 ## Alternative: Go
