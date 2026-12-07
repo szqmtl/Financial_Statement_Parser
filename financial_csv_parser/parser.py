@@ -57,7 +57,7 @@ class ParseResult:
 
 
 class UnsupportedFormatError(ValueError):
-    """Raised when an input is not an IBKR Activity Statement CSV."""
+    """Raised when an input is not a supported brokerage statement."""
 
 
 def _decimal(value: Optional[str]) -> Optional[Decimal]:
@@ -370,7 +370,7 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
         signature = input_file.read(5)
     if signature == b"%PDF-":
         try:
-            from .questrade_pdf import parse_questrade_pdf
+            import pdfplumber
         except ModuleNotFoundError as error:
             if error.name != "pdfplumber":
                 raise
@@ -378,6 +378,21 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
                 "PDF support requires pdfplumber. Install project dependencies with "
                 "'python3 -m pip install -e .' using the same Python interpreter."
             ) from error
+
+        try:
+            with pdfplumber.open(source) as pdf:
+                first_page_text = pdf.pages[0].extract_text() if pdf.pages else ""
+        except pdfplumber.utils.exceptions.PdfminerException as error:
+            raise ValueError(f"could not extract text from PDF: {error}") from error
+        if first_page_text and (
+            "activity statement" in first_page_text.casefold()
+            or "interactive brokers" in first_page_text.casefold()
+        ):
+            from .ibkr_pdf import parse_ibkr_pdf
+
+            return parse_ibkr_pdf(source)
+
+        from .questrade_pdf import parse_questrade_pdf
 
         return parse_questrade_pdf(source)
 

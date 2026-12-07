@@ -124,7 +124,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         prog="financial-csv-parser",
         description=(
             "Preview and export transactions from one or more Interactive Brokers CSV, "
-            "Questrade CSV, or text-based Questrade PDF statements."
+            "Interactive Brokers PDF, Questrade CSV, or text-based Questrade PDF statements."
         ),
     )
     parser.add_argument(
