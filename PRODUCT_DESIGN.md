@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Help investors turn brokerage activity statements into clear, auditable transaction records and summaries. Support Interactive Brokers Activity Statement CSVs and text-based PDFs, Questrade Activities CSVs, and text-based Questrade historical statement PDFs, while keeping the normalized data model suitable for adding institutions later.
+Help investors turn brokerage activity statements into clear, auditable transaction records and summaries. Support Interactive Brokers Activity Statement CSVs and text-based PDFs, Questrade Activities CSVs, text-based Questrade historical statement PDFs, and BMO transaction CSVs, while keeping the normalized data model suitable for adding institutions later.
 
 ## Main functions
 
@@ -16,7 +16,8 @@ Help investors turn brokerage activity statements into clear, auditable transact
 8. **Import Questrade historical statements** — Extract supported transactions from text-based statement PDFs, not holdings, balances, or summary totals. Report uncertain or unsupported entries for review. Flag possible overlap with CSV imports without automatically removing those records.
 9. **Batch import** — Preview the combined transactions, possible duplicates, and per-file issues before exporting. If a file fails, clearly report the failure and let the user decide whether to export transactions from the successfully parsed files. Keep broker and account identities separate.
 10. **Import IBKR PDF statements** — Extract supported transactions from text-based Activity Statement PDFs, including trades, dividends, withholding taxes, and deposits and withdrawals where identifiable. Exclude holdings and summary totals; report uncertain or unsupported entries for review. Flag possible overlap with CSV imports without automatically removing those records.
+11. **Import BMO transactions** — Support recognizable trades, dividends, reinvestments, reported non-resident taxes, and account-level activities from BMO CSVs. Keep accounts separate and report ambiguous or unsupported activity for review. Do not treat a trade total as a fee-free amount unless its meaning is confirmed; preserve the reported total for audit.
 
 ## MVP boundaries
 
-Support basic importing, parsing, validation, transaction listing, and CSV export for the chosen IB and Questrade formats. PDF support is limited to text-based statements in the supported layouts; scanned PDFs and OCR are deferred. The tax summary covers taxes explicitly reported in the source, such as dividend withholding tax; it is not a calculation of tax owed. Do not provide currency conversion, tax-liability or capital-gains calculations, cost-basis or investment-performance analysis, or support for additional institutions initially; these can be added later.
+Support basic importing, parsing, validation, transaction listing, and CSV export for the chosen IB, Questrade, and BMO formats. PDF support is limited to text-based statements in the supported layouts; scanned PDFs and OCR are deferred. The tax summary covers taxes explicitly reported in the source, such as dividend withholding tax; it is not a calculation of tax owed. Do not provide currency conversion, tax-liability or capital-gains calculations, cost-basis or investment-performance analysis, or support for additional institutions initially; these can be added later.
