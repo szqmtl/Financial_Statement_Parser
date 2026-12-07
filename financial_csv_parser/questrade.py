@@ -21,6 +21,7 @@ from .parser import (
 BROKER = "Questrade"
 SECURITY_ID = re.compile(r"[A-Z][0-9]{6}")
 EVENT_DESCRIPTION = re.compile(r"^(.+?)\s+(?:CASH DIV ON\b|DIST ON\b|REINV@)", re.IGNORECASE)
+AGENCY_FEE_DESCRIPTION = re.compile(r"^(.+?)\s+AGENCY PROCESSING FEE$", re.IGNORECASE)
 TRADE_DESCRIPTION_SUFFIX = " WE ACTED AS AGENT"
 REQUIRED_HEADERS = {
     "Transaction Date",
@@ -64,7 +65,7 @@ def _original(headers: Sequence[str], row: dict[str, str]) -> OriginalValues:
     }
 
 
-def _company_name(description: str, *, trade: bool) -> str:
+def _company_name(description: str, *, trade: bool, fee: bool = False) -> str:
     """Extract the exact instrument name from recognized Questrade descriptions."""
 
     if trade:
@@ -74,7 +75,7 @@ def _company_name(description: str, *, trade: bool) -> str:
             else description
         )
     else:
-        match = EVENT_DESCRIPTION.match(description)
+        match = (AGENCY_FEE_DESCRIPTION if fee else EVENT_DESCRIPTION).match(description)
         if not match:
             return ""
         name = match.group(1)
@@ -106,12 +107,15 @@ def _resolve_security_symbols(
                 )
         elif (
             activity in {"Dividends", "Dividend reinvestment", "DIV", "dividend"}
+            or transaction.type == "fee"
             or (
                 transaction.source_format == "questrade_historical_pdf"
                 and transaction.type == "dividend"
             )
         ) and SECURITY_ID.fullmatch(transaction.symbol):
-            name = _company_name(transaction.description, trade=False)
+            name = _company_name(
+                transaction.description, trade=False, fee=transaction.type == "fee"
+            )
             if name:
                 events[(transaction.account_id, transaction.currency, name)].append(transaction)
 

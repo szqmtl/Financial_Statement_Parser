@@ -173,6 +173,42 @@ class QuestradeParserTests(unittest.TestCase):
         self.assertEqual(len(result.issues), 1)
         self.assertIn("ambiguous security description", result.issues[0].message)
 
+    def test_agency_fee_matches_only_exact_same_account_and_currency(self):
+        """Associate a recognized security fee with its unambiguous trade ticker."""
+        result = self.parse_rows(
+            row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row("ADR", "A123456", "ACME CORP AGENCY PROCESSING FEE", 0, 0, 0, 0, -2, "Fees and rebates"),
+            row("ADR", "A123456", "ACME CORP AGENCY PROCESSING FEE", 0, 0, 0, 0, -2, "Fees and rebates", account="ACCT-2"),
+            row("ADR", "A123456", "ACME CORP AGENCY PROCESSING FEE", 0, 0, 0, 0, -2, "Fees and rebates", currency="CAD"),
+            row("ADR", "A123456", "ACME CORP PREFERRED AGENCY PROCESSING FEE", 0, 0, 0, 0, -2, "Fees and rebates"),
+            row("ADR", "A123456", "ACME CORP OTHER FEE", 0, 0, 0, 0, -2, "Fees and rebates"),
+        )
+
+        self.assertEqual(
+            [item.symbol for item in result.transactions],
+            ["ACME", "ACME", "A123456", "A123456", "A123456", "A123456"],
+        )
+        self.assertEqual(result.transactions[1].original_values["values"][3], "A123456")
+        self.assertEqual(result.transactions[1].fees, Decimal("-2"))
+        with tempfile.TemporaryDirectory() as output_dir:
+            files = export_transactions(result.transactions[:2], output_dir)
+            self.assertEqual([path.name for path in files], ["ACME.csv"])
+            with files[0].open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            fee_summary = next(record for record in records if record["summary_label"] == "Fees")
+            self.assertEqual(fee_summary["fees"], "-2")
+
+    def test_agency_fee_remains_unmapped_when_ticker_is_ambiguous(self):
+        """Retain the original fee ID when multiple trade symbols match."""
+        result = self.parse_rows(
+            row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row("Buy", "ACMEX", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
+            row("ADR", "A123456", "ACME CORP AGENCY PROCESSING FEE", 0, 0, 0, 0, -2, "Fees and rebates"),
+        )
+        self.assertEqual(result.transactions[-1].symbol, "A123456")
+        self.assertEqual(len(result.issues), 1)
+        self.assertIn("ambiguous security description", result.issues[0].message)
+
     def test_does_not_match_other_accounts_currencies_or_partial_names(self):
         result = self.parse_rows(
             row("Buy", "ACME", "ACME CORP WE ACTED AS AGENT", 1, 10, -10, 0, -10, "Trades"),
