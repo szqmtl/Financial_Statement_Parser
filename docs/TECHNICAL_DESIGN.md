@@ -82,6 +82,8 @@ The current estimate applies to BMO rows with CAD or USD price currency and desc
 
 Store and export an explicit calculated-amount indicator alongside the amount, preserve the original source values and currency, and show that the result is an estimate in the preview. Do not silently round; the estimate can differ from broker values because of source price precision, rounding, or instrument rules. Report calculated buy/sell totals separately from broker-reported totals, still grouped by currency and excluding DRIP; leave unknown amounts out of both. Keep fees separate, and do not infer a fee-free amount from an unverified BMO total.
 
+BMO symbol files use the same summary rules: label available buy and sell totals as reported or calculated estimates, group by currency, and exclude DRIP and unknown amounts. Report estimated commissions in separate per-currency summary rows. Recalculate these summaries when records are appended or upgraded.
+
 The tax summary reports source amounts, not tax liability. The MVP does not calculate tax owed, capital gains, cost basis, or investment performance.
 
 ## Testing priorities

@@ -74,6 +74,8 @@ Summaries show buy and sell activity excluding DRIP transactions, dividends, int
 
 For BMO trades and reinvestments, the reported total remains in `original_values`. Where a CAD or USD price and an explicitly supported share or ETF description establish the units, gross is estimated from quantity times price. When the total has a valid sign and matching currency, commission is estimated as total minus gross; positive differences are ambiguous and left blank. The preview and `trade_amount_calculated` and `fees_calculated` columns identify estimates, and estimated commissions are summarized separately from reported fees. Estimates can differ from broker values due to price precision or rounding; a zero estimate does not prove that no fee was charged. Unknown amounts and fees remain blank with a review warning. Reimporting a matching old source row upgrades its previously unknown estimates without duplicating it.
 
+BMO symbol files include separate buy and sell summary rows for available trade amounts, grouped by currency and labeled as reported or calculated estimates. DRIP trades are excluded. Rows with unknown trade amounts do not contribute to these totals, so the summaries may be incomplete. Estimated commissions appear separately under `Estimated commissions`.
+
 ## Duplicates and review
 
 By default, imports append to existing output and recalculate summaries. A repeated transaction is removed automatically only when its matching transaction fields, known broker/account, source-document fingerprint, and source reference confirm the same source row. Records with unknown account identity are not automatically deduplicated.
