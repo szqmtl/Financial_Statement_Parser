@@ -345,6 +345,60 @@ class BmoTests(unittest.TestCase):
             self.assertEqual(summaries[("Estimated commissions", "CAD")]["fees"], "0")
             self.assertEqual(summaries[("Fees", "USD")]["fees"], "-2")
 
+    def test_trade_summaries_refresh_after_append_and_estimate_upgrade(self):
+        """Refresh BMO symbol summaries without mixing currencies, DRIP, or unknowns."""
+
+        self.write_rows(
+            row("Buy", **{"Description": "ACME COM", "Price": "10", "Price Currency": "USD", "Total Amount": "-10.50"}),
+            row("Sell", **{"Description": "ACME ETF", "Quantity": "-2", "Price": "10", "Price Currency": "CAD", "Total Amount": "19.50", "Total Currency": "CAD"}),
+            row("Reinvestment", **{"Description": "ACME COM", "Price": "5", "Price Currency": "USD", "Total Amount": "-5.20"}),
+            row("Buy", **{"Description": "Unknown instrument", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}),
+        )
+        buy, sell, drip, unknown = parse_file(self.path).transactions
+        old_buy = Transaction(**vars(buy))
+        old_buy.trade_amount = None
+        old_buy.trade_amount_calculated = False
+        old_buy.fees = None
+        old_buy.fee_currency = ""
+        old_buy.fees_calculated = False
+        reported = Transaction(
+            type="buy", symbol="ABC", broker="BMO", account_id="ACCOUNT-1",
+            currency="USD", trade_amount=Decimal("-2"), fees=Decimal("-0.30"),
+            fee_currency="USD", source_document_id="other", source_reference="other.csv:2",
+        )
+
+        def summaries(path):
+            """Read summary values by label and currency."""
+
+            with path.open(newline="", encoding="utf-8") as file:
+                return {
+                    (record["summary_label"], record["currency"]):
+                    (record["trade_amount"], record["fees"])
+                    for record in csv.DictReader(file)
+                    if record["record_kind"] == "summary"
+                }
+
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions([old_buy], output)[0]
+            self.assertEqual(summaries(path), {})
+            export_transactions([buy, sell, drip, unknown, reported], output)
+            expected = {
+                ("Buy activity (calculated estimate, excludes DRIP)", "USD"): ("-10", ""),
+                ("Buy activity (reported, excludes DRIP)", "USD"): ("-2", ""),
+                ("Sell activity (calculated estimate, excludes DRIP)", "CAD"): ("20", ""),
+                ("Estimated commissions", "USD"): ("", "-0.70"),
+                ("Estimated commissions", "CAD"): ("", "-0.50"),
+                ("Fees", "USD"): ("", "-0.30"),
+            }
+            self.assertEqual(summaries(path), expected)
+            export_transactions([buy, sell, drip, unknown, reported], output)
+            self.assertEqual(summaries(path), expected)
+            with path.open(newline="", encoding="utf-8") as file:
+                self.assertEqual(
+                    sum(record["record_kind"] == "transaction" for record in csv.DictReader(file)),
+                    5,
+                )
+
     def test_commission_rejects_ambiguous_values(self):
         """Retain trades but leave commissions unknown for unreliable inputs."""
 
