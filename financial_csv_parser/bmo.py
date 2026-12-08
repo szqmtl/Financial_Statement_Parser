@@ -43,6 +43,7 @@ UNSUPPORTED_UNITS = re.compile(
     r"FUTURE|FUTURES|BOND|BONDS|DEBENTURE|NOTE|NOTES|PREFERRED|PFD)\b",
     re.I,
 )
+KNOWN_SHARE_IDENTITIES = {("NVDA", "NVIDIA", "USD")}
 
 
 def is_bmo_metadata(row: list[str]) -> bool:
@@ -60,7 +61,7 @@ def _separator(row: list[str]) -> bool:
 
 
 def _estimate_trade(transaction: Transaction) -> str:
-    """Estimate a missing BMO gross amount only for explicit per-share instruments."""
+    """Estimate gross for supported per-share instruments with reliable inputs."""
 
     if transaction.trade_amount is not None:
         return ""
@@ -71,8 +72,9 @@ def _estimate_trade(transaction: Transaction) -> str:
         return "price is missing or invalid"
     if transaction.currency not in {"CAD", "USD"}:
         return "price currency is missing or unsupported"
+    identity = (transaction.symbol.upper(), transaction.description.upper(), transaction.currency)
     if (
-        not SHARE_UNITS.search(transaction.description)
+        not (SHARE_UNITS.search(transaction.description) or identity in KNOWN_SHARE_IDENTITIES)
         or UNSUPPORTED_UNITS.search(transaction.description)
         or re.search(r"\d{6}[CP]\d{8}$", transaction.symbol, re.I)
     ):

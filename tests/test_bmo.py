@@ -294,6 +294,51 @@ class BmoTests(unittest.TestCase):
         for reason in ("quantity is missing or invalid", "price is missing or invalid", "price currency is missing or unsupported", "instrument units are unknown or unsupported"):
             self.assertTrue(any(reason in message for message in messages))
 
+    def test_nvidia_trades_estimate_and_upgrade_existing_output(self):
+        """Recognize NVDA shares and refresh estimates without duplicating old rows."""
+
+        self.write_rows(
+            row("Buy", **{"Symbol": "NVDA", "Description": "NVIDIA", "Quantity": "2", "Price": "10", "Price Currency": "USD", "Total Amount": "-21"}),
+            row("Sell", **{"Symbol": "NVDA", "Description": "NVIDIA", "Quantity": "-1", "Price": "12", "Price Currency": "USD", "Total Amount": "11"}),
+        )
+        result = parse_file(self.path)
+        self.assertEqual([t.trade_amount for t in result.transactions], [Decimal("-20"), Decimal("12")])
+        self.assertTrue(all(t.trade_amount_calculated for t in result.transactions))
+        with tempfile.TemporaryDirectory() as output:
+            old = [Transaction(**vars(t)) for t in result.transactions]
+            for transaction in old:
+                transaction.trade_amount = None
+                transaction.trade_amount_calculated = False
+                transaction.fees = None
+                transaction.fee_currency = ""
+                transaction.fees_calculated = False
+            path = export_transactions(old, output)[0]
+            export_transactions(result.transactions, output)
+            export_transactions(result.transactions, output)
+            with path.open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            trades = [r for r in records if r["record_kind"] == "transaction"]
+            self.assertEqual(len(trades), 2)
+            self.assertTrue(all(r["trade_amount_calculated"] == "true" for r in trades))
+            summaries = {r["summary_label"]: r["trade_amount"] for r in records if r["record_kind"] == "summary"}
+            self.assertEqual(summaries["Buy activity (calculated estimate, excludes DRIP)"], "-20")
+            self.assertEqual(summaries["Sell activity (calculated estimate, excludes DRIP)"], "12")
+
+    def test_nvidia_identity_requires_matching_symbol_description_and_currency(self):
+        """Do not infer share units from a partial NVDA identity."""
+
+        self.write_rows(*(
+            row("Buy", **dict({"Symbol": "NVDA", "Description": "NVIDIA", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}, **fields))
+            for fields in (
+                {"Symbol": "OTHER"}, {"Symbol": ""},
+                {"Description": "NVIDIA CALL"}, {"Description": "OTHER"},
+                {"Price Currency": "CAD"},
+            )
+        ))
+        result = parse_file(self.path)
+        self.assertTrue(all(t.trade_amount is None for t in result.transactions))
+        self.assertEqual(sum("instrument units are unknown or unsupported" in i.message for i in result.issues), 5)
+
     def test_explicit_share_units_without_symbol_are_account_level(self):
         """A missing ticker does not invalidate explicit per-share units."""
 
