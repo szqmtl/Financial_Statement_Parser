@@ -38,6 +38,7 @@ METADATA_KEYS = ("Transaction Type", "Product Type", "Symbol", "From", "To")
 SECTION = "BMO Transactions"
 
 SHARE_UNITS = re.compile(r"\b(?:COM|COMMON SHARES?|SHARES?|SHS|ETF)\s*$", re.I)
+ORDINARY_TICKER = re.compile(r"[A-Z]{1,6}(?:[.-][A-Z]{1,3})?", re.I)
 UNSUPPORTED_UNITS = re.compile(
     r"\b(?:OPTION|OPTIONS|CALL|PUT|WARRANT|WARRANTS|RIGHT|RIGHTS|"
     r"FUTURE|FUTURES|BOND|BONDS|DEBENTURE|NOTE|NOTES|PREFERRED|PFD)\b",
@@ -74,7 +75,11 @@ def _estimate_trade(transaction: Transaction) -> str:
         return "price currency is missing or unsupported"
     identity = (transaction.symbol.upper(), transaction.description.upper(), transaction.currency)
     if (
-        not (SHARE_UNITS.search(transaction.description) or identity in KNOWN_SHARE_IDENTITIES)
+        not (
+            SHARE_UNITS.search(transaction.description)
+            or identity in KNOWN_SHARE_IDENTITIES
+            or ORDINARY_TICKER.fullmatch(transaction.symbol)
+        )
         or UNSUPPORTED_UNITS.search(transaction.description)
         or re.search(r"\d{6}[CP]\d{8}$", transaction.symbol, re.I)
     ):
@@ -191,6 +196,13 @@ def _build_transaction(
         reason = _estimate_trade(transaction)
         if reason:
             warnings.append(f"trade amount cannot be estimated: {reason}")
+        elif (
+            transaction.trade_amount_calculated
+            and not SHARE_UNITS.search(transaction.description)
+            and (transaction.symbol.upper(), transaction.description.upper(), transaction.currency)
+            not in KNOWN_SHARE_IDENTITIES
+        ):
+            warnings.append("instrument units assumed to be shares; verify instrument and multiplier")
         commission_reason = _estimate_commission(transaction, total, total_currency)
         if commission_reason:
             warnings.append(f"commission cannot be estimated: {commission_reason}")

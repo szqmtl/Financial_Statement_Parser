@@ -63,8 +63,8 @@ class BmoTests(unittest.TestCase):
 
         self.write_rows(
             SEPARATOR,
-            row("Buy", **{"Quantity": "10", "Price": "12.5", "Price Currency": "USD", "Total Amount": "-130", "Total Currency": "CAD"}),
-            row("Sell", **{"Quantity": "-2", "Price": "15", "Price Currency": "USD", "Total Amount": "29"}),
+            row("Buy", **{"Description": "Example bond", "Quantity": "10", "Price": "12.5", "Price Currency": "USD", "Total Amount": "-130", "Total Currency": "CAD"}),
+            row("Sell", **{"Description": "Example bond", "Quantity": "-2", "Price": "15", "Price Currency": "USD", "Total Amount": "29"}),
             row("Reinvestment", **{"Quantity": "0.5", "Total Amount": "-5"}),
             row("Dividend"),
             row("Non resident tax", **{"Total Amount": "-0.75"}),
@@ -142,7 +142,7 @@ class BmoTests(unittest.TestCase):
         """Keep accounts isolated and exclude unknown trade amounts from summaries."""
 
         self.write_rows(
-            row("Buy", **{"Price": "10", "Price Currency": "USD", "Total Amount": "-11"}),
+            row("Buy", **{"Description": "Example bond", "Price": "10", "Price Currency": "USD", "Total Amount": "-11"}),
             row("Reinvestment", **{"Total Amount": "-5"}),
             row("Dividend"),
             row("Non resident tax", **{"Total Amount": "-1"}),
@@ -282,7 +282,7 @@ class BmoTests(unittest.TestCase):
                 {"Quantity": ""}, {"Quantity": "NaN"}, {"Quantity": "0"},
                 {"Price": ""}, {"Price": "0"}, {"Price": "-2"}, {"Price": "bad"},
                 {"Price Currency": ""}, {"Price Currency": "XYZ"},
-                {"Description": "ACME"}, {"Description": "ACME CALL ETF"},
+                {"Description": "ACME", "Symbol": ""}, {"Description": "ACME CALL ETF"},
                 {"Description": "ACME BOND"}, {"Symbol": "", "Description": "ACME"},
                 {"Symbol": "ABC240101C00010000"},
             )
@@ -324,20 +324,51 @@ class BmoTests(unittest.TestCase):
             self.assertEqual(summaries["Buy activity (calculated estimate, excludes DRIP)"], "-20")
             self.assertEqual(summaries["Sell activity (calculated estimate, excludes DRIP)"], "12")
 
-    def test_nvidia_identity_requires_matching_symbol_description_and_currency(self):
-        """Do not infer share units from a partial NVDA identity."""
+    def test_plain_tickers_assume_share_units_and_warn(self):
+        """Estimate unlabeled securities with ordinary tickers and disclose the assumption."""
+
+        self.write_rows(
+            row("Buy", **{"Symbol": "MSFT", "Description": "MICROSOFT", "Price": "10", "Price Currency": "USD", "Total Amount": "-11"}),
+            row("Sell", **{"Symbol": "BRK.B", "Description": "EXAMPLE CLASS B", "Quantity": "-2", "Price": "5", "Price Currency": "CAD", "Total Amount": "9", "Total Currency": "CAD"}),
+            row("Reinvestment", **{"Symbol": "XYZ", "Description": "EXAMPLE", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}),
+        )
+        result = parse_file(self.path)
+        self.assertEqual([t.trade_amount for t in result.transactions], [Decimal("-10"), Decimal("10"), Decimal("-10")])
+        self.assertTrue(all(t.trade_amount_calculated for t in result.transactions))
+        self.assertTrue(result.transactions[2].is_drip)
+        self.assertEqual(sum("assumed" in i.message for i in result.issues), 3)
+        with tempfile.TemporaryDirectory() as output:
+            old = Transaction(**vars(result.transactions[0]))
+            old.trade_amount = None
+            old.trade_amount_calculated = False
+            old.fees = None
+            old.fee_currency = ""
+            old.fees_calculated = False
+            path = export_transactions([old], output)[0]
+            export_transactions([result.transactions[0]], output)
+            export_transactions([result.transactions[0]], output)
+            with path.open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            trades = [r for r in records if r["record_kind"] == "transaction"]
+            self.assertEqual(len(trades), 1)
+            self.assertEqual((trades[0]["trade_amount"], trades[0]["trade_amount_calculated"]), ("-10", "true"))
+            self.assertTrue(any(r["summary_label"] == "Buy activity (calculated estimate, excludes DRIP)" and r["trade_amount"] == "-10" for r in records))
+
+    def test_assumed_share_units_reject_obvious_unsupported_instruments(self):
+        """Leave derivatives, debt, and unidentifiable ticker formats unestimated."""
 
         self.write_rows(*(
-            row("Buy", **dict({"Symbol": "NVDA", "Description": "NVIDIA", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}, **fields))
+            row("Buy", **dict({"Symbol": "ABC", "Description": "EXAMPLE", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}, **fields))
             for fields in (
-                {"Symbol": "OTHER"}, {"Symbol": ""},
-                {"Description": "NVIDIA CALL"}, {"Description": "OTHER"},
-                {"Price Currency": "CAD"},
+                {"Symbol": ""}, {"Symbol": "ABC240101C00010000"},
+                {"Symbol": "ABC 250101 C 10"}, {"Description": "EXAMPLE CALL"},
+                {"Description": "EXAMPLE BOND"}, {"Description": "EXAMPLE PREFERRED"},
+                {"Price Currency": "XYZ"},
             )
         ))
         result = parse_file(self.path)
         self.assertTrue(all(t.trade_amount is None for t in result.transactions))
-        self.assertEqual(sum("instrument units are unknown or unsupported" in i.message for i in result.issues), 5)
+        self.assertFalse(any("assumed" in i.message for i in result.issues))
 
     def test_explicit_share_units_without_symbol_are_account_level(self):
         """A missing ticker does not invalidate explicit per-share units."""
@@ -397,7 +428,7 @@ class BmoTests(unittest.TestCase):
             row("Buy", **{"Description": "ACME COM", "Price": "10", "Price Currency": "USD", "Total Amount": "-10.50"}),
             row("Sell", **{"Description": "ACME ETF", "Quantity": "-2", "Price": "10", "Price Currency": "CAD", "Total Amount": "19.50", "Total Currency": "CAD"}),
             row("Reinvestment", **{"Description": "ACME COM", "Price": "5", "Price Currency": "USD", "Total Amount": "-5.20"}),
-            row("Buy", **{"Description": "Unknown instrument", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}),
+            row("Buy", **{"Description": "Example bond", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}),
         )
         buy, sell, drip, unknown = parse_file(self.path).transactions
         old_buy = Transaction(**vars(buy))
