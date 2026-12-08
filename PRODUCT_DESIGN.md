@@ -17,6 +17,7 @@ Help investors turn brokerage activity statements into clear, auditable transact
 9. **Batch import** — Preview the combined transactions, possible duplicates, and per-file issues before exporting. If a file fails, clearly report the failure and let the user decide whether to export transactions from the successfully parsed files. Keep broker and account identities separate.
 10. **Import IBKR PDF statements** — Extract supported transactions from text-based Activity Statement PDFs, including trades, dividends, withholding taxes, and deposits and withdrawals where identifiable. Exclude holdings and summary totals; report uncertain or unsupported entries for review. Flag possible overlap with CSV imports without automatically removing those records.
 11. **Import BMO transactions** — Support recognizable trades, dividends, reinvestments, reported non-resident taxes, and account-level activities from BMO CSVs. Keep accounts separate and report ambiguous or unsupported activity for review. Do not treat a trade total as a fee-free amount unless its meaning is confirmed; preserve the reported total for audit.
+12. **Estimate missing trade amounts** — When a buy or sell has no verified gross trade amount, estimate it from quantity and price only when their values, currency, and instrument units make that calculation reliable. Label the result as calculated, not broker-reported, and keep fees separate. Leave the amount empty and report it for review when the inputs or calculation are uncertain.
 
 ## MVP boundaries
 
