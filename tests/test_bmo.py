@@ -187,6 +187,34 @@ class BmoTests(unittest.TestCase):
             self.assertEqual(len(paths), 2)
             self.assertEqual(len({path.parent for path in paths}), 2)
 
+    def test_interest_summaries_per_currency_and_account_refresh(self):
+        """Summarize imported interest separately by destination and currency."""
+
+        self.write_rows(
+            row("Interest", **{"Symbol": "ABC", "Total Amount": "1.25", "Total Currency": "USD"}),
+            row("Interest", **{"Symbol": "ABC", "Total Amount": "2.50", "Total Currency": "USD"}),
+            row("Interest", **{"Symbol": "ABC", "Total Amount": "3", "Total Currency": "CAD"}),
+            row("Dividend", **{"Symbol": "ABC", "Total Amount": "7", "Total Currency": "USD"}),
+            row("Interest", **{"Symbol": "", "Total Amount": "4", "Total Currency": "USD"}),
+        )
+        with tempfile.TemporaryDirectory() as output:
+            paths = export_transactions(parse_file(self.path).transactions, output)
+            export_transactions(parse_file(self.path).transactions, output)
+            summaries = {}
+            for path in paths:
+                with path.open(encoding="utf-8", newline="") as file:
+                    summaries[path.name] = {
+                        (record["summary_label"], record["currency"]): record["trade_amount"]
+                        for record in csv.DictReader(file)
+                        if record["record_kind"] == "summary"
+                    }
+            self.assertEqual(summaries["ABC.csv"], {
+                ("Dividends", "USD"): "7",
+                ("Interest", "CAD"): "3",
+                ("Interest", "USD"): "3.75",
+            })
+            self.assertEqual(summaries["account_level.csv"], {("Interest", "USD"): "4"})
+
     def test_duplicates_unknown_accounts_and_invalid_values(self):
         """Flag repeated candidates without deduplicating unknown accounts."""
 

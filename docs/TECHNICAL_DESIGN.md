@@ -64,6 +64,7 @@ Use `Decimal`, not floating-point values, for quantities, prices, amounts, and f
 
 - Exclude DRIP-related operations from buy/sell activity summaries.
 - Report dividends and fees separately without adding them to or subtracting them from trade amounts.
+- Report imported interest separately by currency in the relevant symbol or account-level file.
 - Report source-recorded taxes, such as dividend withholding tax, separately from dividends and fees in each symbol file, grouped by the transaction's tax year and currency. Keep tax transactions without a symbol in the account-level file rather than attributing them to a stock.
 - Keep totals separate by currency; do not perform currency conversion.
 

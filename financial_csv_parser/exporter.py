@@ -125,6 +125,7 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     trade_totals: dict[tuple[str, str, bool], Decimal] = defaultdict(Decimal)
     dividend_totals: dict[str, Decimal] = defaultdict(Decimal)
+    interest_totals: dict[str, Decimal] = defaultdict(Decimal)
     fee_totals: dict[str, Decimal] = defaultdict(Decimal)
     tax_totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
 
@@ -145,6 +146,9 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
                 trade_totals[key] = _exact_sum(trade_totals[key], trade_amount)
         if record["type"] == "dividend" and trade_amount is not None:
             dividend_totals[record["currency"]] += trade_amount
+        if record["type"] == "interest" and trade_amount is not None:
+            currency = record["currency"]
+            interest_totals[currency] = _exact_sum(interest_totals[currency], trade_amount)
         if fees is not None and record["fee_currency"]:
             fee_totals[record["fee_currency"]] += fees
 
@@ -154,6 +158,8 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
         rows.append(_summary(label, currency, amount=amount))
     for currency, amount in sorted(dividend_totals.items()):
         rows.append(_summary("Dividends", currency, amount=amount))
+    for currency, amount in sorted(interest_totals.items()):
+        rows.append(_summary("Interest", currency, amount=amount))
     for currency, fees in sorted(fee_totals.items()):
         rows.append(_summary("Fees", currency, fees=fees))
     for (tax_year, currency), taxes in sorted(tax_totals.items()):
