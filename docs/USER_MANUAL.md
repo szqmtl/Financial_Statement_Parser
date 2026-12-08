@@ -70,9 +70,9 @@ The program creates one CSV per symbol and an `account_level.csv` for transactio
 
 Symbol transactions are sorted oldest first. Rows with equal dates or timestamps retain their order; records without a usable date appear last. Exported fields include the broker and account, transaction values, source reference, original values, and duplicate flag. Summary rows are identified by `record_kind` and `summary_label`.
 
-Summaries show buy and sell activity excluding DRIP transactions, dividends, fees, and reported withholding taxes. Totals are separated by currency, and tax totals by year. Taxes are amounts reported by the broker, **not tax owed**. No currency conversion, capital gains, cost basis, or investment performance is calculated.
+Summaries show buy and sell activity excluding DRIP transactions, dividends, fees, and reported withholding taxes. Calculated and broker-reported trade amounts have separate summary rows. Totals are separated by currency, and tax totals by year. Taxes are amounts reported by the broker, **not tax owed**. No currency conversion, capital gains, cost basis, or investment performance is calculated.
 
-For BMO trades and reinvestments, the reported total's meaning is not verified: trade amount and fees are left blank and a warning is shown. These unknown amounts are not included in buy/sell totals; the reported total remains in `original_values`.
+For BMO trades and reinvestments, the reported total's meaning is not verified and remains in `original_values`; fees remain blank. Where a CAD or USD price and an explicitly supported share or ETF description establish the units, the amount is estimated from quantity times price. The preview and `trade_amount_calculated` column identify estimates, which may differ from broker values due to price precision or rounding. Otherwise the amount remains blank with a review warning and is excluded from trade totals. Reimporting a matching old source row upgrades its previously unknown amount without duplicating it.
 
 ## Duplicates and review
 

@@ -105,6 +105,8 @@ def _preview(
     for item in transactions[:10]:
         quantity = "" if item.quantity is None else f" {item.quantity}"
         amount = "" if item.trade_amount is None else f" {item.trade_amount} {item.currency}"
+        if item.trade_amount_calculated:
+            amount += " (calculated estimate)"
         print(
             f"  {item.date or '(no date)'}  {item.type}{quantity}  "
             f"{item.symbol or '(account)'}{amount}  [{item.source_reference}]"

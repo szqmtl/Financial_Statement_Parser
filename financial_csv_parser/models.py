@@ -36,3 +36,4 @@ class Transaction:
     is_drip: bool = False
     possible_duplicate: bool = False
     original_values: OriginalValues = field(default_factory=OriginalValues)
+    trade_amount_calculated: bool = False

@@ -154,7 +154,7 @@ class QuestradeParserTests(unittest.TestCase):
                 rows = list(csv.DictReader(file))
             transactions = [item for item in rows if item["record_kind"] == "transaction"]
             buy_summary = next(
-                item for item in rows if item["summary_label"] == "Buy activity (excludes DRIP)"
+                item for item in rows if item["summary_label"] == "Buy activity (reported, excludes DRIP)"
             )
             self.assertEqual(len(transactions), 3)
             self.assertEqual(buy_summary["trade_amount"], "-100")

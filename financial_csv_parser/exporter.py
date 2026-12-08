@@ -7,7 +7,7 @@ import re
 import tempfile
 from collections import defaultdict
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Optional, Union
 
@@ -25,6 +25,7 @@ CSV_FIELDS = [
     "quantity",
     "price",
     "trade_amount",
+    "trade_amount_calculated",
     "currency",
     "fees",
     "fee_currency",
@@ -58,6 +59,7 @@ def _record(transaction: Transaction) -> dict[str, str]:
         "quantity": _decimal_text(transaction.quantity),
         "price": _decimal_text(transaction.price),
         "trade_amount": _decimal_text(transaction.trade_amount),
+        "trade_amount_calculated": str(transaction.trade_amount_calculated).lower(),
         "currency": transaction.currency,
         "fees": _decimal_text(transaction.fees),
         "fee_currency": transaction.fee_currency,
@@ -94,6 +96,7 @@ def _summary(
         "quantity": "",
         "price": "",
         "trade_amount": _decimal_text(amount),
+        "trade_amount_calculated": "",
         "currency": currency,
         "fees": _decimal_text(fees),
         "fee_currency": currency if fees is not None else "",
@@ -109,9 +112,18 @@ def _summary(
     }
 
 
+def _exact_sum(left: Decimal, right: Decimal) -> Decimal:
+    """Add finite decimals without rounding under the default context."""
+
+    with localcontext() as context:
+        exponent = min(left.as_tuple().exponent, right.as_tuple().exponent)
+        context.prec = max(left.adjusted(), right.adjusted()) - exponent + 2
+        return left + right
+
+
 def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
-    trade_totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
+    trade_totals: dict[tuple[str, str, bool], Decimal] = defaultdict(Decimal)
     dividend_totals: dict[str, Decimal] = defaultdict(Decimal)
     fee_totals: dict[str, Decimal] = defaultdict(Decimal)
     tax_totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
@@ -129,14 +141,16 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
                 tax_totals[(tax_year, tax_currency)] += taxes
         if record["type"] in {"buy", "sell"} and record["is_drip"] != "true":
             if trade_amount is not None:
-                trade_totals[(record["type"], record["currency"])] += trade_amount
+                key = (record["type"], record["currency"], record["trade_amount_calculated"] == "true")
+                trade_totals[key] = _exact_sum(trade_totals[key], trade_amount)
         if record["type"] == "dividend" and trade_amount is not None:
             dividend_totals[record["currency"]] += trade_amount
         if fees is not None and record["fee_currency"]:
             fee_totals[record["fee_currency"]] += fees
 
-    for (transaction_type, currency), amount in sorted(trade_totals.items()):
-        label = f"{transaction_type.title()} activity (excludes DRIP)"
+    for (transaction_type, currency, calculated), amount in sorted(trade_totals.items()):
+        origin = "calculated estimate" if calculated else "reported"
+        label = f"{transaction_type.title()} activity ({origin}, excludes DRIP)"
         rows.append(_summary(label, currency, amount=amount))
     for currency, amount in sorted(dividend_totals.items()):
         rows.append(_summary("Dividends", currency, amount=amount))
@@ -261,6 +275,10 @@ def _existing_transactions(path: Path) -> list[dict[str, str]]:
                 }
             ),
         }
+        legacy_schemas |= {
+            tuple(field for field in schema if field != "trade_amount_calculated")
+            for schema in legacy_schemas
+        }
         if tuple(reader.fieldnames or ()) not in legacy_schemas:
             raise ValueError(f"existing output file has an unexpected format: {path}")
         records: list[dict[str, str]] = []
@@ -272,8 +290,26 @@ def _existing_transactions(path: Path) -> list[dict[str, str]]:
             ):
                 raise ValueError(f"existing output file has an invalid row: {path}")
             if row["record_kind"] == "transaction":
+                if row.get("trade_amount_calculated", "") not in {"", "true", "false"}:
+                    raise ValueError(f"existing output file has an invalid calculated-amount flag: {path}")
                 records.append({field: row.get(field, "") or "" for field in CSV_FIELDS})
         return records
+
+
+def _estimated_source_upgrade(existing: dict[str, str], incoming: dict[str, str]) -> bool:
+    """Match an old unknown amount to a calculated value for the identical source row."""
+
+    identity = ("broker", "account_id", "source_document_id", "source_reference")
+    if (
+        existing["trade_amount"]
+        or incoming["trade_amount_calculated"] != "true"
+        or not incoming["trade_amount"]
+        or not all(incoming[field] for field in identity)
+        or any(existing[field] != incoming[field] for field in identity)
+    ):
+        return False
+    upgraded = dict(existing, trade_amount=incoming["trade_amount"])
+    return _duplicate_key(upgraded) == _duplicate_key(incoming)
 
 
 def _merge_transactions(
@@ -282,6 +318,16 @@ def _merge_transactions(
     records: list[dict[str, str]] = []
     seen_sources: set[tuple[object, ...]] = set()
     for record in [*existing, *(_record(transaction) for transaction in incoming)]:
+        upgraded = (
+            next((old for old in records if _estimated_source_upgrade(old, record)), None)
+            if record["trade_amount_calculated"] == "true"
+            else None
+        )
+        if upgraded is not None:
+            upgraded["trade_amount"] = record["trade_amount"]
+            upgraded["trade_amount_calculated"] = "true"
+            seen_sources.add((*_duplicate_key(upgraded), upgraded["source_document_id"], upgraded["source_reference"]))
+            continue
         key = _duplicate_key(record)
         if (
             record["broker"]
@@ -384,7 +430,7 @@ def flag_existing_duplicates(
                     transaction.account_id,
                 ):
                     continue
-                if _duplicate_key(record) == incoming_key:
+                if _duplicate_key(record) == incoming_key or _estimated_source_upgrade(record, incoming):
                     same_source = (
                         transaction.source_document_id
                         and transaction.source_reference

@@ -3,6 +3,7 @@
 import csv
 import re
 from collections import Counter
+from decimal import DecimalException, Inexact, Rounded, localcontext
 from pathlib import Path
 from typing import Union
 
@@ -36,6 +37,13 @@ HEADERS = (
 METADATA_KEYS = ("Transaction Type", "Product Type", "Symbol", "From", "To")
 SECTION = "BMO Transactions"
 
+SHARE_UNITS = re.compile(r"\b(?:COM|COMMON SHARES?|SHARES?|SHS|ETF)\s*$", re.I)
+UNSUPPORTED_UNITS = re.compile(
+    r"\b(?:OPTION|OPTIONS|CALL|PUT|WARRANT|WARRANTS|RIGHT|RIGHTS|"
+    r"FUTURE|FUTURES|BOND|BONDS|DEBENTURE|NOTE|NOTES|PREFERRED|PFD)\b",
+    re.I,
+)
+
 
 def is_bmo_metadata(row: list[str]) -> bool:
     """Identify a BMO filter line without inspecting its filter values."""
@@ -51,6 +59,37 @@ def _separator(row: list[str]) -> bool:
     )
 
 
+def _estimate_trade(transaction: Transaction) -> str:
+    """Estimate a missing BMO gross amount only for explicit per-share instruments."""
+
+    if transaction.trade_amount is not None:
+        return ""
+    quantity, price = transaction.quantity, transaction.price
+    if quantity is None or not quantity.is_finite() or not quantity:
+        return "quantity is missing or invalid"
+    if price is None or not price.is_finite() or price <= 0:
+        return "price is missing or invalid"
+    if transaction.currency not in {"CAD", "USD"}:
+        return "price currency is missing or unsupported"
+    if (
+        not SHARE_UNITS.search(transaction.description)
+        or UNSUPPORTED_UNITS.search(transaction.description)
+        or re.search(r"\d{6}[CP]\d{8}$", transaction.symbol, re.I)
+    ):
+        return "instrument units are unknown or unsupported"
+    try:
+        with localcontext() as context:
+            context.prec = len(quantity.as_tuple().digits) + len(price.as_tuple().digits)
+            context.traps[Inexact] = True
+            context.traps[Rounded] = True
+            amount = quantity.copy_abs() * price
+            transaction.trade_amount = amount.copy_negate() if transaction.type == "buy" else amount
+    except DecimalException:
+        return "quantity times price cannot be calculated exactly"
+    transaction.trade_amount_calculated = True
+    return ""
+
+
 def _build_transaction(
     fields: dict[str, str], headers: list[str], values: list[str], reference: str
 ) -> tuple[Transaction, list[str]]:
@@ -62,12 +101,26 @@ def _build_transaction(
     description = fields["Description"].strip()
     if not description:
         raise ValueError("Description is missing")
-    quantity = _decimal(fields["Quantity"])
-    price = _decimal(fields["Price"])
+    trade = activity in {"buy", "sell", "reinvestment"}
+    numeric_warnings: list[str] = []
+    try:
+        quantity = _decimal(fields["Quantity"])
+    except ValueError:
+        if not trade:
+            raise
+        quantity = None
+        numeric_warnings.append("Quantity is invalid")
+    try:
+        price = _decimal(fields["Price"])
+    except ValueError:
+        if not trade:
+            raise
+        price = None
+        numeric_warnings.append("Price is invalid")
     total = _decimal(fields["Total Amount"])
     price_currency = fields["Price Currency"].strip()
     total_currency = fields["Total Currency"].strip()
-    warnings: list[str] = []
+    warnings: list[str] = numeric_warnings
     transaction = Transaction(
         date=date,
         symbol=fields["Symbol"].strip(),
@@ -81,17 +134,21 @@ def _build_transaction(
     if not transaction.account_id:
         warnings.append("Account number is missing; account identity is unknown")
 
-    if activity in {"buy", "sell", "reinvestment"}:
-        if quantity is None or (quantity >= 0 if activity == "sell" else quantity <= 0):
-            raise ValueError("trade quantity is missing or has an inconsistent sign")
+    if trade:
+        if quantity and (quantity > 0 if activity == "sell" else quantity < 0):
+            raise ValueError("trade quantity has an inconsistent sign")
         if price is not None and price < 0:
-            raise ValueError("trade price is negative")
+            warnings.append("Price is negative")
+            price = None
         transaction.type = "sell" if activity == "sell" else "buy"
         transaction.is_drip = activity == "reinvestment"
         transaction.quantity = quantity
         transaction.price = price if price else None
         transaction.currency = price_currency
-        warnings.append("trade total is unverified; trade amount and fees are unset")
+        reason = _estimate_trade(transaction)
+        if reason:
+            warnings.append(f"trade amount cannot be estimated: {reason}")
+        warnings.append("trade total is unverified; fees are unset")
         if total is None:
             warnings.append("Total Amount is missing")
         elif (activity == "sell" and total <= 0) or (

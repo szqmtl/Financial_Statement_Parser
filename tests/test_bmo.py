@@ -8,9 +8,10 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-from financial_csv_parser.bmo import HEADERS
+from financial_csv_parser.bmo import HEADERS, _estimate_trade
 from financial_csv_parser.cli import main
-from financial_csv_parser.exporter import export_transactions
+from financial_csv_parser.exporter import export_transactions, flag_existing_duplicates
+from financial_csv_parser.models import Transaction
 from financial_csv_parser.parser import UnsupportedFormatError, parse_file
 
 
@@ -74,7 +75,7 @@ class BmoTests(unittest.TestCase):
         self.assertEqual([item.type for item in result.transactions], [
             "buy", "sell", "buy", "dividend", "withholding_tax", "fx_conversion", "interest",
         ])
-        self.assertEqual(len(result.issues), 3)
+        self.assertEqual(len(result.issues), 6)
         buy, sell, drip, dividend, tax, exchange, _ = result.transactions
         self.assertEqual((buy.date, buy.quantity, buy.price), ("2024-01-02", Decimal("10"), Decimal("12.5")))
         self.assertEqual((buy.currency, buy.trade_amount, buy.fees), ("USD", None, None))
@@ -101,7 +102,7 @@ class BmoTests(unittest.TestCase):
         result = parse_file(self.path)
         self.assertEqual(len(result.transactions), 3)
         self.assertEqual([item.currency for item in result.transactions], ["", "", ""])
-        self.assertEqual(len(result.issues), 4)
+        self.assertEqual(len(result.issues), 5)
         with tempfile.TemporaryDirectory() as output:
             paths = export_transactions(result.transactions, output)
             self.assertEqual([path.name for path in paths], ["account_level.csv"])
@@ -212,6 +213,99 @@ class BmoTests(unittest.TestCase):
                     records.extend(r for r in csv.DictReader(file) if r["record_kind"] == "transaction")
             self.assertEqual(sum(r["account_id"] == "ACCOUNT-1" for r in records), 2)
             self.assertEqual(sum(r["account_id"] == "" for r in records), 1)
+
+    def test_calculates_only_supported_trades_and_shows_preview(self):
+        """Calculate precise signed estimates and preserve unverified source totals."""
+
+        self.write_rows(
+            row("Buy", **{"Description": "ACME COMMON SHARES", "Quantity": "12345678901234567890123456789", "Price": "0.123456789", "Price Currency": "USD", "Total Amount": "-999"}),
+            row("Sell", **{"Description": "ACME ETF", "Quantity": "-2.50", "Price": "4.123", "Price Currency": "CAD", "Total Amount": "11", "Total Currency": "USD"}),
+            row("Reinvestment", **{"Description": "ACME SHS", "Quantity": "0.5", "Price": "10", "Price Currency": "USD", "Total Amount": "-5"}),
+        )
+        result = parse_file(self.path)
+        buy, sell, drip = result.transactions
+        self.assertEqual(buy.trade_amount, Decimal("-1524157875171467887517146788.750190521"))
+        self.assertEqual(sell.trade_amount, Decimal("10.30750"))
+        self.assertEqual(drip.trade_amount, Decimal("-5.0"))
+        self.assertTrue(all(item.trade_amount_calculated for item in result.transactions))
+        self.assertTrue(drip.is_drip)
+        self.assertTrue(all(item.fees is None for item in result.transactions))
+        self.assertEqual(buy.original_values["values"][11], "-999")
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as output_dir:
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main([str(self.path), "--output-dir", output_dir, "--yes"]), 0)
+            self.assertIn("(calculated estimate)", output.getvalue())
+            with (Path(output_dir) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            txs = [record for record in records if record["record_kind"] == "transaction"]
+            self.assertTrue(all(record["trade_amount_calculated"] == "true" for record in txs))
+            summaries = {record["summary_label"]: record for record in records if record["record_kind"] == "summary"}
+            self.assertEqual(summaries["Buy activity (calculated estimate, excludes DRIP)"]["trade_amount"], str(buy.trade_amount))
+            self.assertEqual(summaries["Sell activity (calculated estimate, excludes DRIP)"]["currency"], "CAD")
+
+    def test_unreliable_estimates_are_left_empty(self):
+        """Report missing, invalid, ambiguous, or unsupported estimate inputs."""
+
+        self.write_rows(*(
+            row("Buy", **dict({"Description": "ACME COMMON SHARES", "Quantity": "1", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}, **fields))
+            for fields in (
+                {"Quantity": ""}, {"Quantity": "NaN"}, {"Quantity": "0"},
+                {"Price": ""}, {"Price": "0"}, {"Price": "-2"}, {"Price": "bad"},
+                {"Price Currency": ""}, {"Price Currency": "XYZ"},
+                {"Description": "ACME"}, {"Description": "ACME CALL ETF"},
+                {"Description": "ACME BOND"}, {"Symbol": "", "Description": "ACME"},
+                {"Symbol": "ABC240101C00010000"},
+            )
+        ))
+        result = parse_file(self.path)
+        self.assertEqual(len(result.transactions), 14)
+        self.assertTrue(all(item.trade_amount is None and not item.trade_amount_calculated for item in result.transactions))
+        messages = [issue.message for issue in result.issues]
+        for reason in ("quantity is missing or invalid", "price is missing or invalid", "price currency is missing or unsupported", "instrument units are unknown or unsupported"):
+            self.assertTrue(any(reason in message for message in messages))
+
+    def test_explicit_share_units_without_symbol_are_account_level(self):
+        """A missing ticker does not invalidate explicit per-share units."""
+
+        self.write_rows(row("Buy", **{"Symbol": "", "Description": "ACME COMMON SHARES", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}))
+        transaction = parse_file(self.path).transactions[0]
+        self.assertEqual(transaction.trade_amount, Decimal("-10"))
+        with tempfile.TemporaryDirectory() as output:
+            self.assertEqual(export_transactions([transaction], output)[0].name, "account_level.csv")
+
+    def test_verified_trade_and_fees_are_never_replaced(self):
+        """Leave broker-reported gross and commission unchanged."""
+
+        transaction = Transaction(type="buy", symbol="ABC", description="ACME COMMON SHARES", quantity=Decimal("2"), price=Decimal("10"), currency="USD", trade_amount=Decimal("-19"), fees=Decimal("-1"))
+        self.assertEqual(_estimate_trade(transaction), "")
+        self.assertEqual((transaction.trade_amount, transaction.fees, transaction.trade_amount_calculated), (Decimal("-19"), Decimal("-1"), False))
+
+    def test_legacy_reimport_upgrades_only_matching_source(self):
+        """Upgrade old unknown BMO amounts without duplicating their source rows."""
+
+        self.write_rows(row("Buy", **{"Description": "ACME COMMON SHARES", "Price": "10", "Price Currency": "USD", "Total Amount": "-11"}))
+        transaction = parse_file(self.path).transactions[0]
+        with tempfile.TemporaryDirectory() as output:
+            legacy = Transaction(**vars(transaction))
+            legacy.trade_amount = None
+            legacy.trade_amount_calculated = False
+            path = export_transactions([legacy], output)[0]
+            with path.open(newline="", encoding="utf-8") as file:
+                reader = csv.DictReader(file)
+                fields = [field for field in reader.fieldnames if field != "trade_amount_calculated"]
+                rows = [{field: record[field] for field in fields} for record in reader]
+            with path.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+            self.assertEqual(flag_existing_duplicates([transaction], output), 1)
+            export_transactions([transaction], output)
+            export_transactions([transaction], output)
+            with path.open(newline="", encoding="utf-8") as file:
+                records = [record for record in csv.DictReader(file) if record["record_kind"] == "transaction"]
+            self.assertEqual(len(records), 1)
+            self.assertEqual((records[0]["trade_amount"], records[0]["trade_amount_calculated"]), ("-10", "true"))
 
 
 if __name__ == "__main__":

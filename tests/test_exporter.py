@@ -9,6 +9,25 @@ from financial_csv_parser.models import Transaction
 
 
 class ExporterTests(unittest.TestCase):
+    def test_estimated_and_reported_summaries_remain_separate_and_exact(self):
+        """Group estimated and reported amounts separately without decimal rounding."""
+
+        base = dict(type="buy", symbol="ABC", currency="USD", broker="BMO", account_id="A")
+        transactions = [
+            Transaction(**base, trade_amount=Decimal("-9"), fees=Decimal("-1"), fee_currency="USD"),
+            Transaction(**base, trade_amount=Decimal("-12345678901234567890123456789.123"), trade_amount_calculated=True),
+            Transaction(**base, trade_amount=Decimal("-0.001"), trade_amount_calculated=True),
+            Transaction(**base, trade_amount=Decimal("-100"), trade_amount_calculated=True, is_drip=True),
+            Transaction(**base),
+        ]
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions(transactions, output)[0]
+            with path.open(newline="", encoding="utf-8") as file:
+                summaries = {row["summary_label"]: row for row in csv.DictReader(file) if row["record_kind"] == "summary"}
+        self.assertEqual(summaries["Buy activity (reported, excludes DRIP)"]["trade_amount"], "-9")
+        self.assertEqual(summaries["Buy activity (calculated estimate, excludes DRIP)"]["trade_amount"], "-12345678901234567890123456789.124")
+        self.assertEqual(summaries["Fees"]["fees"], "-1")
+
     def test_exports_symbol_and_account_files_with_currency_summaries(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             transactions = [
@@ -73,7 +92,7 @@ class ExporterTests(unittest.TestCase):
                 row["summary_label"]: row for row in rows if row["record_kind"] == "summary"
             }
             self.assertEqual(len([row for row in rows if row["record_kind"] == "transaction"]), 4)
-            buys = [row for row in rows if row["summary_label"] == "Buy activity (excludes DRIP)"]
+            buys = [row for row in rows if row["summary_label"] == "Buy activity (reported, excludes DRIP)"]
             self.assertEqual(
                 {row["currency"]: row["trade_amount"] for row in buys},
                 {"CAD": "-7", "USD": "-10"},
@@ -206,8 +225,8 @@ class ExporterTests(unittest.TestCase):
                     if row["record_kind"] == "summary"
                 },
                 {
-                    "Buy activity (excludes DRIP)": ("-20", ""),
-                    "Sell activity (excludes DRIP)": ("12", ""),
+                    "Buy activity (reported, excludes DRIP)": ("-20", ""),
+                    "Sell activity (reported, excludes DRIP)": ("12", ""),
                     "Dividends": ("2", ""),
                     "Fees": ("", "-2.25"),
                 },
