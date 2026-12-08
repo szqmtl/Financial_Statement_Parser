@@ -3,9 +3,9 @@
 import csv
 import re
 from collections import Counter
-from decimal import DecimalException, Inexact, Rounded, localcontext
+from decimal import Decimal, DecimalException, Inexact, Rounded, localcontext
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
 from .models import Transaction
 from .parser import (
@@ -90,6 +90,41 @@ def _estimate_trade(transaction: Transaction) -> str:
     return ""
 
 
+def _estimate_commission(
+    transaction: Transaction, total: Optional[Decimal], total_currency: str
+) -> str:
+    """Estimate a nonpositive commission from a valid same-currency total."""
+
+    if transaction.fees is not None:
+        return ""
+    gross = transaction.trade_amount
+    if not transaction.trade_amount_calculated or gross is None:
+        return "calculated gross is unavailable"
+    if total is None or not total.is_finite():
+        return "Total Amount is missing or invalid"
+    if not transaction.currency or total_currency != transaction.currency:
+        return "price and total currencies are missing or differ"
+    if (transaction.type == "buy" and (gross >= 0 or total >= 0)) or (
+        transaction.type == "sell" and (gross <= 0 or total <= 0)
+    ):
+        return "trade total or gross has an ambiguous sign"
+    try:
+        with localcontext() as context:
+            exponent = min(total.as_tuple().exponent, gross.as_tuple().exponent)
+            context.prec = max(total.adjusted(), gross.adjusted()) - exponent + 2
+            context.traps[Inexact] = True
+            context.traps[Rounded] = True
+            commission = total - gross
+    except DecimalException:
+        return "commission cannot be calculated exactly"
+    if commission > 0:
+        return "calculated commission is positive and ambiguous"
+    transaction.fees = commission
+    transaction.fee_currency = transaction.currency
+    transaction.fees_calculated = True
+    return ""
+
+
 def _build_transaction(
     fields: dict[str, str], headers: list[str], values: list[str], reference: str
 ) -> tuple[Transaction, list[str]]:
@@ -117,7 +152,13 @@ def _build_transaction(
             raise
         price = None
         numeric_warnings.append("Price is invalid")
-    total = _decimal(fields["Total Amount"])
+    try:
+        total = _decimal(fields["Total Amount"])
+    except ValueError:
+        if not trade:
+            raise
+        total = None
+        numeric_warnings.append("Total Amount is invalid")
     price_currency = fields["Price Currency"].strip()
     total_currency = fields["Total Currency"].strip()
     warnings: list[str] = numeric_warnings
@@ -148,7 +189,9 @@ def _build_transaction(
         reason = _estimate_trade(transaction)
         if reason:
             warnings.append(f"trade amount cannot be estimated: {reason}")
-        warnings.append("trade total is unverified; fees are unset")
+        commission_reason = _estimate_commission(transaction, total, total_currency)
+        if commission_reason:
+            warnings.append(f"commission cannot be estimated: {commission_reason}")
         if total is None:
             warnings.append("Total Amount is missing")
         elif (activity == "sell" and total <= 0) or (

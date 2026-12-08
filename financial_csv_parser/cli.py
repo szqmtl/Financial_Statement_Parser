@@ -107,6 +107,8 @@ def _preview(
         amount = "" if item.trade_amount is None else f" {item.trade_amount} {item.currency}"
         if item.trade_amount_calculated:
             amount += " (calculated estimate)"
+        if item.fees_calculated:
+            amount += f" fee {item.fees} {item.fee_currency} (estimated commission)"
         print(
             f"  {item.date or '(no date)'}  {item.type}{quantity}  "
             f"{item.symbol or '(account)'}{amount}  [{item.source_reference}]"

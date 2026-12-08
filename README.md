@@ -40,7 +40,7 @@ The default output directory is `data/`. Use `--yes` to skip the normal confirma
 
 The output contains a CSV per symbol and an account-level CSV for activity without a symbol. Accounts are kept separate. Symbol transactions are ordered chronologically, with summaries for buy/sell activity excluding DRIP, dividends, interest, fees, and reported withholding taxes, separated by currency.
 
-Possible duplicates, including CSV/PDF overlaps, are flagged rather than automatically removed; they can still affect summaries. Review warnings and source records before relying on totals. Eligible BMO trade amounts are calculated estimates, reported separately; the broker total is preserved and commission estimation is not yet implemented.
+Possible duplicates, including CSV/PDF overlaps, are flagged rather than automatically removed; they can still affect summaries. Review warnings and source records before relying on totals. Eligible BMO gross amounts and commissions are estimates, summarized separately; the broker total is preserved.
 
 Reported taxes are not tax liability calculations. Currency conversion, capital gains, cost basis, and investment performance are not calculated. This tool is not tax or investment advice.
 

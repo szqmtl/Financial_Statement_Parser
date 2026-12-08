@@ -8,7 +8,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-from financial_csv_parser.bmo import HEADERS, _estimate_trade
+from financial_csv_parser.bmo import HEADERS, _estimate_commission, _estimate_trade
 from financial_csv_parser.cli import main
 from financial_csv_parser.exporter import export_transactions, flag_existing_duplicates
 from financial_csv_parser.models import Transaction
@@ -257,7 +257,8 @@ class BmoTests(unittest.TestCase):
         self.assertEqual(drip.trade_amount, Decimal("-5.0"))
         self.assertTrue(all(item.trade_amount_calculated for item in result.transactions))
         self.assertTrue(drip.is_drip)
-        self.assertTrue(all(item.fees is None for item in result.transactions))
+        self.assertEqual([item.fees for item in result.transactions], [None, None, Decimal("0.0")])
+        self.assertTrue(drip.fees_calculated)
         self.assertEqual(buy.original_values["values"][11], "-999")
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as output_dir:
@@ -307,7 +308,122 @@ class BmoTests(unittest.TestCase):
 
         transaction = Transaction(type="buy", symbol="ABC", description="ACME COMMON SHARES", quantity=Decimal("2"), price=Decimal("10"), currency="USD", trade_amount=Decimal("-19"), fees=Decimal("-1"))
         self.assertEqual(_estimate_trade(transaction), "")
+        self.assertEqual(_estimate_commission(transaction, Decimal("-21"), "USD"), "")
         self.assertEqual((transaction.trade_amount, transaction.fees, transaction.trade_amount_calculated), (Decimal("-19"), Decimal("-1"), False))
+        self.assertFalse(transaction.fees_calculated)
+
+    def test_commission_estimates_preview_and_separate_summaries(self):
+        """Estimate signed and zero commissions exactly without mixing reported fees."""
+
+        self.write_rows(
+            row("Buy", **{"Description": "ACME COM", "Price": "10", "Price Currency": "USD", "Total Amount": "-10.25"}),
+            row("Sell", **{"Description": "ACME ETF", "Quantity": "-2", "Price": "10", "Price Currency": "USD", "Total Amount": "19.70"}),
+            row("Buy", **{"Description": "ACME COM", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}),
+            row("Reinvestment", **{"Description": "ACME SHS", "Price": "10", "Price Currency": "USD", "Total Amount": "-10.10"}),
+            row("Buy", **{"Description": "ACME COM", "Price": "12345678901234567890123456789.123", "Price Currency": "USD", "Total Amount": "-12345678901234567890123456789.124"}),
+            row("Sell", **{"Description": "ACME COM", "Quantity": "-1", "Price": "10", "Price Currency": "CAD", "Total Amount": "10", "Total Currency": "CAD"}),
+            row("Other Charge", **{"Quantity": "0", "Total Amount": "-2"}),
+        )
+        result = parse_file(self.path)
+        self.assertEqual(
+            [item.fees for item in result.transactions],
+            [Decimal("-0.25"), Decimal("-0.30"), Decimal("0"), Decimal("-0.10"), Decimal("-0.001"), Decimal("0"), Decimal("-2")],
+        )
+        self.assertTrue(all(item.fees_calculated for item in result.transactions[:6]))
+        self.assertFalse(result.transactions[-1].fees_calculated)
+        with tempfile.TemporaryDirectory() as output:
+            preview = io.StringIO()
+            with contextlib.redirect_stdout(preview):
+                self.assertEqual(main([str(self.path), "--output-dir", output, "--yes"]), 0)
+            self.assertIn("fee -0.25 USD (estimated commission)", preview.getvalue())
+            with (Path(output) / "ABC.csv").open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            txs = [record for record in records if record["record_kind"] == "transaction"]
+            self.assertEqual([record["fees_calculated"] for record in txs], ["true"] * 6 + ["false"])
+            summaries = {(record["summary_label"], record["currency"]): record for record in records if record["record_kind"] == "summary"}
+            self.assertEqual(summaries[("Estimated commissions", "USD")]["fees"], "-0.651")
+            self.assertEqual(summaries[("Estimated commissions", "CAD")]["fees"], "0")
+            self.assertEqual(summaries[("Fees", "USD")]["fees"], "-2")
+
+    def test_commission_rejects_ambiguous_values(self):
+        """Retain trades but leave commissions unknown for unreliable inputs."""
+
+        overrides = (
+            {"Total Amount": ""}, {"Total Amount": "NaN"},
+            {"Total Currency": ""}, {"Total Currency": "CAD"},
+            {"Total Amount": "10"}, {"Total Amount": "0"},
+            {"Total Amount": "-9"}, {"Price": ""},
+            {"Description": "ACME CALL ETF"},
+        )
+        base = {"Description": "ACME COM", "Price": "10", "Price Currency": "USD", "Total Amount": "-10"}
+        self.write_rows(
+            *(row("Buy", **dict(base, **values)) for values in overrides),
+            row("Sell", **dict(base, **{"Quantity": "-1", "Total Amount": "11"})),
+            row("Sell", **dict(base, **{"Quantity": "-1", "Total Amount": "-10"})),
+        )
+        result = parse_file(self.path)
+        self.assertEqual(len(result.transactions), len(overrides) + 2)
+        self.assertTrue(all(item.fees is None and not item.fees_calculated for item in result.transactions))
+        self.assertEqual(sum("commission cannot be estimated" in issue.message for issue in result.issues), len(overrides) + 2)
+        self.assertTrue(any("positive and ambiguous" in issue.message for issue in result.issues))
+
+    def test_fee_upgrade_of_prior_exports_requires_same_source(self):
+        """Upgrade old fees without merging other rows or changing reported fees."""
+
+        self.write_rows(row("Buy", **{"Description": "ACME COM", "Price": "10", "Price Currency": "USD", "Total Amount": "-11"}))
+        incoming = parse_file(self.path).transactions[0]
+        for omit_gross in (False, True):
+            with self.subTest(omit_gross=omit_gross), tempfile.TemporaryDirectory() as output:
+                old = Transaction(**vars(incoming))
+                old.fees = None
+                old.fee_currency = ""
+                old.fees_calculated = False
+                if omit_gross:
+                    old.trade_amount = None
+                    old.trade_amount_calculated = False
+                path = export_transactions([old], output)[0]
+                with path.open(newline="", encoding="utf-8") as file:
+                    reader = csv.DictReader(file)
+                    fields = [
+                        field for field in reader.fieldnames
+                        if field != "fees_calculated" and not (omit_gross and field == "trade_amount_calculated")
+                    ]
+                    records = [{field: record[field] for field in fields} for record in reader]
+                with path.open("w", newline="", encoding="utf-8") as file:
+                    writer = csv.DictWriter(file, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(records)
+                self.assertEqual(flag_existing_duplicates([incoming], output), 1)
+                export_transactions([incoming], output)
+                export_transactions([incoming], output)
+                with path.open(newline="", encoding="utf-8") as file:
+                    records = [r for r in csv.DictReader(file) if r["record_kind"] == "transaction"]
+                self.assertEqual(len(records), 1)
+                self.assertEqual((records[0]["trade_amount"], records[0]["fees"], records[0]["fees_calculated"]), ("-10", "-1", "true"))
+
+        with tempfile.TemporaryDirectory() as output:
+            old = Transaction(**vars(incoming))
+            old.fees = Decimal("-2")
+            old.fees_calculated = False
+            path = export_transactions([old], output)[0]
+            self.assertEqual(flag_existing_duplicates([incoming], output), 0)
+            export_transactions([incoming], output)
+            with path.open(newline="", encoding="utf-8") as file:
+                records = [r for r in csv.DictReader(file) if r["record_kind"] == "transaction"]
+            self.assertEqual([(r["fees"], r["fees_calculated"]) for r in records], [("-2", "false"), ("-1", "true")])
+
+        with tempfile.TemporaryDirectory() as output:
+            old = Transaction(**vars(incoming))
+            old.fees = None
+            old.fee_currency = ""
+            old.fees_calculated = False
+            old.source_document_id = "another-document"
+            path = export_transactions([old], output)[0]
+            self.assertEqual(flag_existing_duplicates([incoming], output), 0)
+            export_transactions([incoming], output)
+            with path.open(newline="", encoding="utf-8") as file:
+                records = [r for r in csv.DictReader(file) if r["record_kind"] == "transaction"]
+            self.assertEqual(len(records), 2)
 
     def test_legacy_reimport_upgrades_only_matching_source(self):
         """Upgrade old unknown BMO amounts without duplicating their source rows."""
