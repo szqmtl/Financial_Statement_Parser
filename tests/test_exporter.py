@@ -120,7 +120,7 @@ class ExporterTests(unittest.TestCase):
         self.assertEqual(summaries[("Buy activity (reported, DRIP)", "USD")]["trade_amount"], "-2175.5")
         self.assertEqual(summaries[("Buy activity (reported, DRIP)", "CAD")]["trade_amount"], "-5")
         self.assertEqual(summaries[("Buy activity (reported net, includes fees, DRIP)", "USD")]["trade_amount"], "-11")
-        self.assertEqual(summaries[("Net cash flow", "USD")]["trade_amount"], "-6053.5")
+        self.assertEqual(summaries[("Net cash flow", "USD")]["trade_amount"], "-3868")
 
     def test_appends_unique_transactions_deduplicates_and_refreshes_summaries(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -256,7 +256,7 @@ class ExporterTests(unittest.TestCase):
             )
 
     def test_net_cash_flow_components_currencies_and_drip(self):
-        """Include each signed component once and separate currencies and accounts."""
+        """Exclude DRIP buys but include other components by currency and account."""
 
         base = dict(symbol="ABC", broker="BMO", account_id="A")
         transactions = [
@@ -283,7 +283,7 @@ class ExporterTests(unittest.TestCase):
                     self.assertTrue(all(r["summary_label"].startswith("Net cash flow") for r in records[-len(net):]))
                     account = next(r["account_id"] for r in records if r["record_kind"] == "transaction")
                     by_account[account] = {r["currency"]: r for r in net}
-            self.assertEqual(by_account["A"]["USD"]["trade_amount"], "-50.0")
+            self.assertEqual(by_account["A"]["USD"]["trade_amount"], "-45.0")
             self.assertIn("estimated", by_account["A"]["USD"]["summary_label"])
             self.assertEqual(by_account["A"]["CAD"]["trade_amount"], "1")
             self.assertEqual(by_account["B"]["USD"]["trade_amount"], "99")
@@ -311,7 +311,7 @@ class ExporterTests(unittest.TestCase):
             self.assertIn("possible duplicates", net[0]["summary_label"])
 
     def test_net_cash_flow_questrade_net_reinvestment_and_refresh(self):
-        """Count a Questrade reinvestment net amount without adding its fee again."""
+        """Exclude a net reinvestment amount but retain its separately reported fee."""
 
         from financial_csv_parser.parser import parse_file
 
@@ -330,9 +330,30 @@ class ExporterTests(unittest.TestCase):
                 records = list(csv.DictReader(file))
             net = [r for r in records if r["summary_label"].startswith("Net cash flow")]
             self.assertEqual(len(net), 1)
-            self.assertEqual(net[0]["trade_amount"], "-11")
+            self.assertEqual(net[0]["trade_amount"], "-1")
             self.assertEqual(net[0]["summary_label"], "Net cash flow")
+            self.assertIn("excluding DRIP purchase amounts", net[0]["description"])
             self.assertEqual(sum(r["record_kind"] == "transaction" for r in records), 1)
+
+    def test_net_cash_flow_excludes_only_drip_purchase_amount(self):
+        """Include DRIP fees and sell amounts, but not missing or estimated buy amounts."""
+
+        base = dict(symbol="ABC", broker="IBKR", account_id="A", currency="USD")
+        transactions = [
+            Transaction(**base, type="buy", is_drip=True, trade_amount=None,
+                        fees=Decimal("-1"), fee_currency="USD"),
+            Transaction(**base, type="buy", is_drip=True, trade_amount=Decimal("-10"),
+                        trade_amount_calculated=True, fees=Decimal("-2"), fee_currency="USD"),
+            Transaction(**base, type="sell", is_drip=True, trade_amount=Decimal("20"),
+                        fees=Decimal("-3"), fee_currency="USD"),
+        ]
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions(transactions, output)[0]
+            with path.open(newline="", encoding="utf-8") as file:
+                net = [r for r in csv.DictReader(file) if r["summary_label"].startswith("Net cash flow")]
+        self.assertEqual(len(net), 1)
+        self.assertEqual(net[0]["trade_amount"], "14")
+        self.assertEqual(net[0]["summary_label"], "Net cash flow")
 
     def test_net_cash_flow_unknown_currency_estimated_fee_and_upgrade(self):
         """Report unknown currency and refresh estimated amounts after source upgrades."""

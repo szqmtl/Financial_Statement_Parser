@@ -227,6 +227,7 @@ def _net_cash_flow_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
 
     for record in records:
         kind = record["type"]
+        excluded_drip_purchase = kind == "buy" and record["is_drip"] == "true"
         currency = record["currency"]
         fee_currency = record["fee_currency"]
         tax_currency = record["tax_currency"]
@@ -239,7 +240,7 @@ def _net_cash_flow_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
                 mark(value, "possible duplicates")
 
         net_reinvestment = False
-        if kind in {"buy", "sell"} and record["source_format"] == "questrade_activity_csv":
+        if kind in {"buy", "sell"} and not excluded_drip_purchase and record["source_format"] == "questrade_activity_csv":
             try:
                 original = json.loads(record["original_values"])
                 fields = dict(zip(original["headers"], original["values"]))
@@ -252,7 +253,8 @@ def _net_cash_flow_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
                     mark(currency, "ambiguous reinvestment")
                     continue
         if kind in {"buy", "sell", "dividend", "interest"}:
-            add(amount, currency, record["trade_amount_calculated"] == "true")
+            if not excluded_drip_purchase:
+                add(amount, currency, record["trade_amount_calculated"] == "true")
         elif kind in {"fee", "fee_adjustment"}:
             add(fees, fee_currency, record["fees_calculated"] == "true")
         elif kind == "withholding_tax":
@@ -291,7 +293,8 @@ def _net_cash_flow_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
             label += " (" + ", ".join(sorted(labels)) + ")"
         row = _summary(label, currency, amount=totals.get(currency))
         row["description"] = (
-            "Imported-record cash flow; not profit or loss and excludes holdings value."
+            "Imported-record cash flow excluding DRIP purchase amounts; "
+            "not profit or loss or actual cash flow and excludes holdings value."
         )
         if limitations:
             row["description"] += " Review: " + ", ".join(sorted(limitations)) + "."
