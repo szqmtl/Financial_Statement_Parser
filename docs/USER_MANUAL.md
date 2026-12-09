@@ -88,6 +88,14 @@ Possible duplicates, including potential CSV/PDF overlaps, are flagged rather th
 
 Questrade security IDs may be matched to trade symbols when an unambiguous match exists within an import. Unmatched or ambiguous IDs can remain separate in the output.
 
+Verified historical FB and META shares are routed to `META.csv` per broker/account while retaining each transaction's original symbol. Tickers outside the supported dates, ambiguous instruments, or rows without sufficient identity evidence remain in `FB-unverified.csv` or `META-unverified.csv` and are reported for review. Existing `FB.csv` reports are never merged automatically; use a fresh output directory and reimport statements, or review and explicitly migrate one report:
+
+```sh
+python -m financial_csv_parser --migrate-fb path/to/FB.csv
+```
+
+The command previews the resulting rows and always requires confirmation. It refuses unknown or mixed identities and retains the old file as `FB.csv.backup`. If migration is interrupted, imports are blocked by `FB.csv.migration-pending`; inspect the backup and destination, restore or complete the migration manually as appropriate, then remove the marker after review.
+
 ## Troubleshooting
 
 - **Unsupported format or unexpected headers:** Check that the input is one of the supported brokerage export formats and has not been edited.

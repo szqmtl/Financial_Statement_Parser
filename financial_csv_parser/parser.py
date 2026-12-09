@@ -365,6 +365,19 @@ def _parse_ibkr_file(path: Union[str, Path]) -> ParseResult:
 def parse_file(path: Union[str, Path]) -> ParseResult:
     """Detect a supported brokerage file and parse its transactions."""
 
+    def checked(result: ParseResult) -> ParseResult:
+        """Report ticker identities that cannot safely be consolidated."""
+
+        from .symbols import report_symbol
+
+        for item in result.transactions:
+            if item.symbol in {"FB", "META"} and report_symbol(item).endswith("-unverified"):
+                result.issues.append(ParseIssue(
+                    item.source_reference, "Symbol change",
+                    f"{item.symbol} security identity is uncertain; kept in a separate report",
+                ))
+        return result
+
     source = Path(path)
     with source.open("rb") as input_file:
         signature = input_file.read(5)
@@ -390,27 +403,27 @@ def parse_file(path: Union[str, Path]) -> ParseResult:
         ):
             from .ibkr_pdf import parse_ibkr_pdf
 
-            return parse_ibkr_pdf(source)
+            return checked(parse_ibkr_pdf(source))
 
         from .questrade_pdf import parse_questrade_pdf
 
-        return parse_questrade_pdf(source)
+        return checked(parse_questrade_pdf(source))
 
     with source.open("r", encoding="utf-8-sig", newline="") as input_file:
         reader = csv.reader(input_file)
         first_row = next((row for row in reader if row), [])
 
     if first_row[:4] == ["Statement", "Header", "Field Name", "Field Value"]:
-        return _parse_ibkr_file(source)
+        return checked(_parse_ibkr_file(source))
 
     from .bmo import is_bmo_metadata, parse_bmo_file
 
     if is_bmo_metadata(first_row):
-        return parse_bmo_file(source)
+        return checked(parse_bmo_file(source))
 
     from .questrade import parse_questrade_file
 
-    return parse_questrade_file(source)
+    return checked(parse_questrade_file(source))
 
 
 def original_values_json(transaction: Transaction) -> str:

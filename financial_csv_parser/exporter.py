@@ -14,6 +14,7 @@ from typing import Optional, Union
 
 from .models import Transaction
 from .parser import original_values_json
+from .symbols import report_symbol
 
 CSV_FIELDS = [
     "record_kind",
@@ -563,7 +564,8 @@ def flag_existing_duplicates(
     for transaction in transactions:
         if not transaction.broker or not transaction.account_id:
             continue
-        file_name = f"{_filename(transaction.symbol) if transaction.symbol else 'account_level'}.csv"
+        symbol = report_symbol(transaction)
+        file_name = f"{_filename(symbol) if symbol else 'account_level'}.csv"
         namespace = _identity_namespace(transaction.broker, transaction.account_id, "")
         candidates = (output / namespace / file_name, output / file_name)
         incoming = _record(transaction)
@@ -645,7 +647,7 @@ def export_transactions(
             (
                 transaction.broker,
                 transaction.account_id,
-                transaction.symbol,
+                report_symbol(transaction),
                 source_scope,
             )
         ].append(transaction)
@@ -659,6 +661,21 @@ def export_transactions(
         namespace = _identity_namespace(broker, account_id, group[0].source_document_id)
         namespaced_path = output / namespace / file_name
         flat_path = output / file_name
+        if symbol == "META":
+            legacy_candidates = (output / namespace / "FB.csv", output / "FB.csv")
+            for legacy in legacy_candidates:
+                pending = legacy.with_name("FB.csv.migration-pending")
+                if pending.exists():
+                    raise ValueError(f"unfinished FB migration at {pending}; review and recover it first")
+                if legacy.exists():
+                    legacy_records = _existing_transactions(legacy)
+                    if not legacy_records or any(
+                        not r["broker"] or not r["account_id"] for r in legacy_records
+                    ) or any((r["broker"], r["account_id"]) == (broker, account_id) for r in legacy_records):
+                        raise ValueError(
+                            f"legacy FB report {legacy} requires explicit migration before "
+                            "writing META; use --migrate-fb or a fresh output directory"
+                        )
 
         if namespaced_path.exists():
             destination = namespaced_path
@@ -707,6 +724,14 @@ def export_transactions(
             raise ValueError(f"output filename collision: {destination}")
         if existing:
             _check_existing_identity(existing, group, destination)
+            if symbol == "META" and any(
+                report_symbol(_transaction_from_record(record)) != "META"
+                for record in existing
+            ):
+                raise ValueError(
+                    f"META report {destination} contains unverified securities; "
+                    "review it or use a fresh output directory"
+                )
         destinations[destination] = group
         existing_by_destination[destination] = existing
 
@@ -748,3 +773,118 @@ def export_transactions(
                 temporary_path.unlink(missing_ok=True)
         written.append(destination)
     return written
+
+
+def _transaction_from_record(record: dict[str, str]) -> Transaction:
+    """Reconstruct an exported transaction without losing its source evidence."""
+
+    try:
+        original = json.loads(record["original_values"])
+    except (ValueError, TypeError) as error:
+        raise ValueError("migration requires valid original values") from error
+    if not isinstance(original, dict) or any(
+        not isinstance(original.get(key, []), list)
+        or any(not isinstance(value, str) for value in original.get(key, []))
+        for key in ("headers", "values")
+    ):
+        raise ValueError("migration requires valid original values")
+    return Transaction(
+        date=record["date"], type=record["type"],
+        quantity=_record_decimal(record, "quantity"), price=_record_decimal(record, "price"),
+        trade_amount=_record_decimal(record, "trade_amount"), currency=record["currency"],
+        fees=_record_decimal(record, "fees"), fee_currency=record["fee_currency"],
+        taxes=_record_decimal(record, "taxes"), tax_currency=record["tax_currency"],
+        broker=record["broker"], account_id=record["account_id"],
+        source_document_id=record["source_document_id"], source_format=record["source_format"],
+        symbol=record["symbol"], description=record["description"],
+        source_reference=record["source_reference"], is_drip=record["is_drip"] == "true",
+        possible_duplicate=record["possible_duplicate"] == "true", original_values=original,
+        trade_amount_calculated=record["trade_amount_calculated"] == "true",
+        fees_calculated=record["fees_calculated"] == "true",
+    )
+
+
+def inspect_fb_migration(path: Union[str, Path]) -> tuple[Path, Path, list[dict[str, str]]]:
+    """Validate a legacy report and its destination before explicit migration."""
+
+    source = Path(path)
+    if source.name != "FB.csv" or not source.is_file():
+        raise ValueError("migration requires an existing FB.csv")
+    destination = source.with_name("META.csv")
+    backup = source.with_name("FB.csv.backup")
+    pending = source.with_name("FB.csv.migration-pending")
+    if pending.exists():
+        raise ValueError(f"unfinished FB migration at {pending}; review and recover it first")
+    if backup.exists():
+        raise ValueError(f"migration backup already exists: {backup}")
+    legacy = _existing_transactions(source)
+    if not legacy:
+        raise ValueError("FB report contains no transactions to migrate")
+    identity = _record_identity(legacy[0])
+    if not all(identity):
+        raise ValueError("FB migration requires a known broker and account")
+    if any(_record_identity(record) != identity for record in legacy):
+        raise ValueError("FB report contains mixed or unknown broker/account identities")
+    if any(
+        not record["source_document_id"] or not record["source_reference"]
+        or record["symbol"] != "FB" or report_symbol(_transaction_from_record(record)) != "META"
+        for record in legacy
+    ):
+        raise ValueError("FB report contains unverified securities or missing source evidence; review it manually")
+    namespace = _identity_namespace(*identity, "")
+    if source.parent.name == namespace:
+        alternative = source.parent.parent / "META.csv"
+    else:
+        alternative = source.parent / namespace / "META.csv"
+    if alternative.exists():
+        raise ValueError(f"another META report exists at {alternative}; resolve it before migration")
+    current = _existing_transactions(destination) if destination.exists() else []
+    if current and (
+        any(_record_identity(record) != identity for record in current)
+        or any(report_symbol(_transaction_from_record(record)) != "META" for record in current)
+    ):
+        raise ValueError("META destination has a different account or unverified securities")
+    merged = _merge_transactions(current, [_transaction_from_record(row) for row in legacy])
+    merged.sort(key=_symbol_sort_key)
+    return destination, backup, merged
+
+
+def migrate_fb_report(
+    path: Union[str, Path], *, expected_records: Optional[list[dict[str, str]]] = None
+) -> tuple[Path, Path]:
+    """Back up an explicitly approved FB report and rebuild its META destination."""
+
+    source = Path(path)
+    destination, backup, records = inspect_fb_migration(source)
+    if expected_records is not None and records != expected_records:
+        raise ValueError("migration reports changed after preview; review them again")
+    temporary_path: Optional[Path] = None
+    pending = source.with_name("FB.csv.migration-pending")
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", newline="", dir=source.parent,
+            prefix=".META.csv.", suffix=".tmp", delete=False,
+        ) as file:
+            temporary_path = Path(file.name)
+            writer = csv.DictWriter(file, fieldnames=CSV_FIELDS)
+            writer.writeheader()
+            writer.writerows(records)
+            writer.writerows(_summary_record_rows(records))
+            writer.writerows(_net_cash_flow_rows(records))
+        with pending.open("x", encoding="utf-8") as marker:
+            marker.write("FB migration in progress; inspect FB.csv.backup and META.csv before recovery.\n")
+        try:
+            os.link(source, backup)
+            source.unlink()
+            os.replace(temporary_path, destination)
+        except OSError:
+            if backup.exists() and not source.exists():
+                os.link(backup, source)
+            if source.exists():
+                pending.unlink()
+            raise
+        pending.unlink()
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return destination, backup

@@ -6,7 +6,12 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from .exporter import export_transactions, flag_existing_duplicates
+from .exporter import (
+    export_transactions,
+    flag_existing_duplicates,
+    inspect_fb_migration,
+    migrate_fb_report,
+)
 from .models import Transaction
 from .parser import ParseIssue, UnsupportedFormatError, parse_file
 
@@ -149,9 +154,36 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="replace existing CSV files instead of appending to them",
     )
+    parser.add_argument(
+        "--migrate-fb", action="store_true",
+        help="review and migrate one existing FB.csv into its META.csv",
+    )
     args = parser.parse_args(argv)
 
     try:
+        if args.migrate_fb:
+            if len(args.input) != 1 or args.overwrite:
+                raise ValueError("--migrate-fb requires exactly one FB.csv and cannot use --overwrite")
+            source = args.input[0]
+            destination, backup, records = inspect_fb_migration(source)
+            print(f"Migration: {source} -> {destination}")
+            print(f"Backup: {backup}; resulting transactions: {len(records)}")
+            for record in records:
+                duplicate = " (possible duplicate)" if record["possible_duplicate"] == "true" else ""
+                print(
+                    f"  {record['date']} {record['symbol']} {record['type']} "
+                    f"[{record['source_reference']}]{duplicate}"
+                )
+            try:
+                answer = input("Migrate this report? [y/N] ").strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in {"y", "yes"}:
+                print("Migration cancelled.")
+                return 0
+            destination, backup = migrate_fb_report(source, expected_records=records)
+            print(f"Migrated to {destination}; original backed up at {backup}")
+            return 0
         input_files = _input_files(args.input)
         if not input_files:
             raise ValueError("no CSV or PDF files were found in the supplied folders")
