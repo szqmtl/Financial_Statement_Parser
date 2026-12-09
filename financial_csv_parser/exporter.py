@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -169,6 +170,110 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
         rows.append(_summary(label, currency, fees=fees))
     for (tax_year, currency), taxes in sorted(tax_totals.items()):
         rows.append(_summary("Reported taxes ({})".format(tax_year), currency, taxes=taxes))
+    return rows
+
+
+def _net_cash_flow_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Summarize known symbol cash flows and identify uncertain components."""
+
+    totals: dict[str, Decimal] = {}
+    flags: dict[str, set[str]] = defaultdict(set)
+    global_flags: set[str] = set()
+
+    def mark(currency: str, reason: str) -> None:
+        """Associate a limitation with its currency, or all currencies if unknown."""
+
+        if currency:
+            flags[currency].add(reason)
+        else:
+            global_flags.add(reason)
+
+    def add(amount: Optional[Decimal], currency: str, estimated: bool = False) -> None:
+        """Accumulate one component without assuming missing values are zero."""
+
+        if amount is None:
+            mark(currency, "missing amount")
+            return
+        if not currency:
+            mark("", "unknown currency")
+            if estimated:
+                mark("", "estimated")
+            return
+        totals[currency] = _exact_sum(totals.get(currency, Decimal(0)), amount)
+        if estimated:
+            mark(currency, "estimated")
+
+    for record in records:
+        kind = record["type"]
+        currency = record["currency"]
+        fee_currency = record["fee_currency"]
+        tax_currency = record["tax_currency"]
+        amount = _record_decimal(record, "trade_amount")
+        fees = _record_decimal(record, "fees")
+        taxes = _record_decimal(record, "taxes")
+        involved = {value for value in (currency, fee_currency, tax_currency) if value}
+        if record["possible_duplicate"] == "true":
+            for value in involved or {""}:
+                mark(value, "possible duplicates")
+
+        net_reinvestment = False
+        if kind in {"buy", "sell"} and record["source_format"] == "questrade_activity_csv":
+            try:
+                original = json.loads(record["original_values"])
+                fields = dict(zip(original["headers"], original["values"]))
+                net_reinvestment = fields.get("Activity Type") == "Dividend reinvestment" and fields.get("Action") == "REI"
+                if record["is_drip"] == "true" and not net_reinvestment:
+                    mark(currency, "ambiguous reinvestment")
+                    continue
+            except (ValueError, KeyError, TypeError, AttributeError):
+                if record["is_drip"] == "true":
+                    mark(currency, "ambiguous reinvestment")
+                    continue
+        if kind in {"buy", "sell", "dividend", "interest"}:
+            add(amount, currency, record["trade_amount_calculated"] == "true")
+        elif kind in {"fee", "fee_adjustment"}:
+            add(fees, fee_currency, record["fees_calculated"] == "true")
+        elif kind == "withholding_tax":
+            if taxes is None:
+                add(amount, currency)
+            else:
+                add(taxes, tax_currency or currency)
+        else:
+            for value in involved or {""}:
+                mark(value, "unclassified activity")
+            continue
+
+        if kind not in {"fee", "fee_adjustment"} and not net_reinvestment:
+            if fees is not None:
+                add(fees, fee_currency, record["fees_calculated"] == "true")
+            elif kind in {"buy", "sell"}:
+                mark(fee_currency or currency, "missing trade fee")
+        if taxes is not None and kind != "withholding_tax":
+            add(taxes, tax_currency, False)
+
+    currencies = sorted(set(totals) | set(flags))
+    if not currencies and global_flags:
+        currencies = [""]
+    rows = []
+    for currency in currencies:
+        limitations = flags[currency] | global_flags
+        labels = set()
+        if limitations - {"estimated", "possible duplicates"}:
+            labels.add("incomplete")
+        if "estimated" in limitations:
+            labels.add("estimated")
+        if "possible duplicates" in limitations:
+            labels.add("possible duplicates")
+        label = "Net cash flow"
+        if labels:
+            label += " (" + ", ".join(sorted(labels)) + ")"
+        row = _summary(label, currency, amount=totals.get(currency))
+        row["description"] = (
+            "Imported-record cash flow; not profit or loss and excludes holdings value."
+        )
+        if limitations:
+            row["description"] += " Review: " + ", ".join(sorted(limitations)) + "."
+        rows.append(row)
     return rows
 
 
@@ -615,6 +720,8 @@ def export_transactions(
                 writer.writeheader()
                 writer.writerows(records)
                 writer.writerows(_summary_record_rows(records))
+                if records and records[0]["symbol"]:
+                    writer.writerows(_net_cash_flow_rows(records))
             os.replace(temporary_path, destination)
         finally:
             if temporary_path is not None:

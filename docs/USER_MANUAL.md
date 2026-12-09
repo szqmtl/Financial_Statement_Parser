@@ -76,6 +76,8 @@ For BMO trades and reinvestments, the reported total remains in `original_values
 
 BMO symbol files include separate buy and sell summary rows for available trade amounts, grouped by currency and labeled as reported or calculated estimates. DRIP trades are excluded. Rows with unknown trade amounts do not contribute to these totals, so the summaries may be incomplete. Estimated commissions appear separately under `Estimated commissions`.
 
+Each symbol file ends with net cash-flow summaries by currency. They include represented DRIP cash movements and identify estimates, incomplete values, and possible duplicates; check the description and import warnings for limitations. Unknown currencies make every currency summary incomplete. Questrade CSV reinvestments use their net amount without adding the fee a second time. These totals cover imported records only, are not profit or loss, and do not value shares still held.
+
 ## Duplicates and review
 
 By default, imports append to existing output and recalculate summaries. A repeated transaction is removed automatically only when its matching transaction fields, known broker/account, source-document fingerprint, and source reference confirm the same source row. Records with unknown account identity are not automatically deduplicated.

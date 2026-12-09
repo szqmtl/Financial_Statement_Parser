@@ -207,6 +207,7 @@ class BmoTests(unittest.TestCase):
                         (record["summary_label"], record["currency"]): record["trade_amount"]
                         for record in csv.DictReader(file)
                         if record["record_kind"] == "summary"
+                        and not record["summary_label"].startswith("Net cash flow")
                     }
             self.assertEqual(summaries["ABC.csv"], {
                 ("Dividends", "USD"): "7",
@@ -452,6 +453,7 @@ class BmoTests(unittest.TestCase):
                     (record["trade_amount"], record["fees"])
                     for record in csv.DictReader(file)
                     if record["record_kind"] == "summary"
+                    and not record["summary_label"].startswith("Net cash flow")
                 }
 
         with tempfile.TemporaryDirectory() as output:

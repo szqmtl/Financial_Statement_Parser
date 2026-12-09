@@ -223,6 +223,7 @@ class ExporterTests(unittest.TestCase):
                     row["summary_label"]: (row["trade_amount"], row["fees"])
                     for row in rows
                     if row["record_kind"] == "summary"
+                    and not row["summary_label"].startswith("Net cash flow")
                 },
                 {
                     "Buy activity (reported, excludes DRIP)": ("-20", ""),
@@ -231,6 +232,122 @@ class ExporterTests(unittest.TestCase):
                     "Fees": ("", "-2.25"),
                 },
             )
+
+    def test_net_cash_flow_components_currencies_and_drip(self):
+        """Include each signed component once and separate currencies and accounts."""
+
+        base = dict(symbol="ABC", broker="BMO", account_id="A")
+        transactions = [
+            Transaction(**base, type="buy", trade_amount=Decimal("-100"), currency="USD", fees=Decimal("-1"), fee_currency="USD"),
+            Transaction(**base, type="sell", trade_amount=Decimal("50"), currency="USD", fees=Decimal("-2"), fee_currency="CAD", trade_amount_calculated=True),
+            Transaction(**base, type="buy", trade_amount=Decimal("-5"), currency="USD", fees=Decimal("0"), fee_currency="USD", is_drip=True),
+            Transaction(**base, type="dividend", trade_amount=Decimal("8"), currency="USD"),
+            Transaction(**base, type="interest", trade_amount=Decimal("3"), currency="CAD"),
+            Transaction(**base, type="withholding_tax", taxes=Decimal("-1.5"), tax_currency="USD"),
+            Transaction(**base, type="fee", fees=Decimal("-0.5"), fee_currency="USD", fees_calculated=True),
+            Transaction(symbol="ABC", broker="BMO", account_id="B", type="dividend", trade_amount=Decimal("99"), currency="USD"),
+            Transaction(symbol="", broker="BMO", account_id="A", type="deposit", trade_amount=Decimal("1000"), currency="USD"),
+        ]
+        with tempfile.TemporaryDirectory() as output:
+            paths = export_transactions(transactions, output)
+            by_account = {}
+            for path in paths:
+                with path.open(newline="", encoding="utf-8") as file:
+                    records = list(csv.DictReader(file))
+                net = [r for r in records if r["summary_label"].startswith("Net cash flow")]
+                if path.name == "account_level.csv":
+                    self.assertEqual(net, [])
+                else:
+                    self.assertTrue(all(r["summary_label"].startswith("Net cash flow") for r in records[-len(net):]))
+                    account = next(r["account_id"] for r in records if r["record_kind"] == "transaction")
+                    by_account[account] = {r["currency"]: r for r in net}
+            self.assertEqual(by_account["A"]["USD"]["trade_amount"], "-50.0")
+            self.assertIn("estimated", by_account["A"]["USD"]["summary_label"])
+            self.assertEqual(by_account["A"]["CAD"]["trade_amount"], "1")
+            self.assertEqual(by_account["B"]["USD"]["trade_amount"], "99")
+            self.assertIn("not profit or loss", by_account["A"]["USD"]["description"])
+
+    def test_net_cash_flow_reports_missing_ambiguous_and_duplicates(self):
+        """Do not treat missing or unclassified cash flows as zero."""
+
+        base = dict(symbol="ABC", broker="BMO", account_id="A", currency="USD")
+        txs = [
+            Transaction(**base, type="buy", trade_amount=Decimal("-10"), fees=None),
+            Transaction(**base, type="sell", trade_amount=None, fees=Decimal("-1"), fee_currency="USD"),
+            Transaction(**base, type="cash_in_lieu", trade_amount=Decimal("7")),
+            Transaction(**base, type="dividend", trade_amount=Decimal("5"), source_document_id="a", source_reference="a:1"),
+            Transaction(**base, type="dividend", trade_amount=Decimal("5"), source_document_id="b", source_reference="b:1"),
+            Transaction(symbol="ABC", broker="BMO", account_id="A", type="interest", trade_amount=Decimal("4")),
+        ]
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions(txs, output)[0]
+            with path.open(newline="", encoding="utf-8") as file:
+                net = [r for r in csv.DictReader(file) if r["summary_label"].startswith("Net cash flow")]
+            self.assertEqual(len(net), 1)
+            self.assertEqual(net[0]["trade_amount"], "-1")
+            self.assertIn("incomplete", net[0]["summary_label"])
+            self.assertIn("possible duplicates", net[0]["summary_label"])
+
+    def test_net_cash_flow_questrade_net_reinvestment_and_refresh(self):
+        """Count a Questrade reinvestment net amount without adding its fee again."""
+
+        from financial_csv_parser.parser import parse_file
+
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "questrade.csv"
+            source.write_text(
+                "Transaction Date,Settlement Date,Action,Symbol,Description,Quantity,Price,"
+                "Gross Amount,Commission,Net Amount,Currency,Account #,Activity Type,Account Type\n"
+                "2024-01-02 03:04:05 PM,2024-01-04,REI,ABC,ACME REINV,1,10,0,-1,-11,USD,A,Dividend reinvestment,TFSA\n",
+                encoding="utf-8",
+            )
+            transactions = parse_file(source).transactions
+            path = export_transactions(transactions, Path(temp) / "out")[0]
+            export_transactions(parse_file(source).transactions, Path(temp) / "out")
+            with path.open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            net = [r for r in records if r["summary_label"].startswith("Net cash flow")]
+            self.assertEqual(len(net), 1)
+            self.assertEqual(net[0]["trade_amount"], "-11")
+            self.assertEqual(net[0]["summary_label"], "Net cash flow")
+            self.assertEqual(sum(r["record_kind"] == "transaction" for r in records), 1)
+
+    def test_net_cash_flow_unknown_currency_estimated_fee_and_upgrade(self):
+        """Report unknown currency and refresh estimated amounts after source upgrades."""
+
+        base = dict(symbol="ABC", broker="BMO", account_id="A", source_document_id="doc", source_reference="doc:1")
+        previous = Transaction(**base, type="buy", currency="USD")
+        upgraded = Transaction(
+            **base, type="buy", currency="USD", trade_amount=Decimal("-5"),
+            trade_amount_calculated=True, fees=Decimal("-0.25"), fee_currency="USD",
+            fees_calculated=True,
+        )
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions([previous], output)[0]
+            export_transactions([upgraded], output)
+            export_transactions([
+                Transaction(symbol="ABC", broker="BMO", account_id="A", type="fee",
+                            fees=Decimal("-1"), fee_currency="CAD", fees_calculated=True),
+                Transaction(symbol="ABC", broker="BMO", account_id="A", type="interest",
+                            trade_amount=Decimal("3")),
+            ], output)
+            with path.open(newline="", encoding="utf-8") as file:
+                records = list(csv.DictReader(file))
+            net = {r["currency"]: r for r in records if r["summary_label"].startswith("Net cash flow")}
+            self.assertEqual(net["USD"]["trade_amount"], "-5.25")
+            self.assertEqual(net["CAD"]["trade_amount"], "-1")
+            self.assertTrue(all("estimated" in item["summary_label"] and "incomplete" in item["summary_label"] for item in net.values()))
+            self.assertTrue(all("unknown currency" in item["description"] for item in net.values()))
+            self.assertEqual(sum(r["record_kind"] == "transaction" for r in records), 3)
+
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions([
+                Transaction(symbol="ABC", type="interest", trade_amount=Decimal("3"))
+            ], output)[0]
+            with path.open(newline="", encoding="utf-8") as file:
+                net = [r for r in csv.DictReader(file) if r["summary_label"].startswith("Net cash flow")]
+            self.assertEqual((net[0]["currency"], net[0]["trade_amount"]), ("", ""))
+            self.assertIn("incomplete", net[0]["summary_label"])
 
     def test_refuses_to_append_across_or_without_account_identity(self):
         with tempfile.TemporaryDirectory() as temp_dir:
