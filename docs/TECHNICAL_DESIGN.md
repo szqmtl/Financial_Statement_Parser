@@ -79,6 +79,7 @@ Existing `FB.csv` files require an explicit, reviewable migration: inspect the d
 Use `Decimal`, not floating-point values, for quantities, prices, amounts, and fees. Preserve all transactions, including DRIP-related operations. Summaries should:
 
 - Exclude DRIP-related operations from buy/sell activity summaries.
+- Show DRIP buy/sell amounts separately by currency and estimate status; identify Questrade CSV reinvestment amounts as net including fees.
 - Report dividends and fees separately without adding them to or subtracting them from trade amounts.
 - Report imported interest separately by currency in the relevant symbol or account-level file.
 - Report source-recorded taxes, such as dividend withholding tax, separately from dividends and fees in each symbol file, grouped by the transaction's tax year and currency. Keep tax transactions without a symbol in the account-level file rather than attributing them to a stock.

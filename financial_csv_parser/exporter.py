@@ -127,8 +127,11 @@ def _exact_sum(left: Decimal, right: Decimal) -> Decimal:
 
 
 def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Summarize transaction components, keeping reinvestments visible separately."""
+
     rows: list[dict[str, str]] = []
     trade_totals: dict[tuple[str, str, bool], Decimal] = defaultdict(Decimal)
+    drip_totals: dict[tuple[str, str, bool, bool], Decimal] = defaultdict(Decimal)
     dividend_totals: dict[str, Decimal] = defaultdict(Decimal)
     interest_totals: dict[str, Decimal] = defaultdict(Decimal)
     fee_totals: dict[tuple[str, bool], Decimal] = defaultdict(Decimal)
@@ -150,6 +153,13 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
             if trade_amount is not None:
                 key = (record["type"], record["currency"], record["trade_amount_calculated"] == "true")
                 trade_totals[key] = _exact_sum(trade_totals[key], trade_amount)
+        elif record["type"] in {"buy", "sell"} and trade_amount is not None:
+            key = (
+                record["type"], record["currency"],
+                record["trade_amount_calculated"] == "true",
+                record["source_format"] == "questrade_activity_csv",
+            )
+            drip_totals[key] = _exact_sum(drip_totals[key], trade_amount)
         if record["type"] == "dividend" and trade_amount is not None:
             dividend_totals[record["currency"]] += trade_amount
         if record["type"] == "interest" and trade_amount is not None:
@@ -164,6 +174,11 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
     for (transaction_type, currency, calculated), amount in sorted(trade_totals.items()):
         origin = "calculated estimate" if calculated else "reported"
         label = f"{transaction_type.title()} activity ({origin}, excludes DRIP)"
+        rows.append(_summary(label, currency, amount=amount))
+    for (transaction_type, currency, calculated, net), amount in sorted(drip_totals.items()):
+        origin = "calculated estimate" if calculated else "reported"
+        detail = f"{origin} net, includes fees" if net else origin
+        label = f"{transaction_type.title()} activity ({detail}, DRIP)"
         rows.append(_summary(label, currency, amount=amount))
     for currency, amount in sorted(dividend_totals.items()):
         rows.append(_summary("Dividends", currency, amount=amount))

@@ -462,6 +462,7 @@ class BmoTests(unittest.TestCase):
             export_transactions([buy, sell, drip, unknown, reported], output)
             expected = {
                 ("Buy activity (calculated estimate, excludes DRIP)", "USD"): ("-10", ""),
+                ("Buy activity (calculated estimate, DRIP)", "USD"): ("-5", ""),
                 ("Buy activity (reported, excludes DRIP)", "USD"): ("-2", ""),
                 ("Sell activity (calculated estimate, excludes DRIP)", "CAD"): ("20", ""),
                 ("Estimated commissions", "USD"): ("", "-0.70"),

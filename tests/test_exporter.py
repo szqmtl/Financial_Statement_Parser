@@ -26,6 +26,7 @@ class ExporterTests(unittest.TestCase):
                 summaries = {row["summary_label"]: row for row in csv.DictReader(file) if row["record_kind"] == "summary"}
         self.assertEqual(summaries["Buy activity (reported, excludes DRIP)"]["trade_amount"], "-9")
         self.assertEqual(summaries["Buy activity (calculated estimate, excludes DRIP)"]["trade_amount"], "-12345678901234567890123456789.124")
+        self.assertEqual(summaries["Buy activity (calculated estimate, DRIP)"]["trade_amount"], "-100")
         self.assertEqual(summaries["Fees"]["fees"], "-1")
 
     def test_exports_symbol_and_account_files_with_currency_summaries(self):
@@ -99,6 +100,27 @@ class ExporterTests(unittest.TestCase):
             )
             self.assertEqual(summaries["Dividends"]["trade_amount"], "2")
             self.assertEqual(summaries["Fees"]["fees"], "-1.8")
+
+    def test_drip_summaries_explain_net_cash_flow(self):
+        """Separate DRIP amounts by currency, origin, and net versus gross."""
+
+        base = dict(symbol="ABC", broker="IBKR", account_id="A", type="buy")
+        transactions = [
+            Transaction(**base, currency="USD", trade_amount=Decimal("-6083"), fees=Decimal("-4"), fee_currency="USD"),
+            Transaction(**base, currency="USD", trade_amount=Decimal("-2175.5"), fees=Decimal("-2"), fee_currency="USD", is_drip=True),
+            Transaction(**base, currency="CAD", trade_amount=Decimal("-5"), fees=Decimal("0"), fee_currency="CAD", is_drip=True),
+            Transaction(**base, currency="USD", trade_amount=Decimal("-11"), fees=Decimal("-1"), fee_currency="USD", is_drip=True, source_format="questrade_activity_csv", original_values={"headers": ["Activity Type", "Action"], "values": ["Dividend reinvestment", "REI"]}),
+            Transaction(symbol="ABC", broker="IBKR", account_id="A", type="dividend", trade_amount=Decimal("2222"), currency="USD"),
+        ]
+        with tempfile.TemporaryDirectory() as output:
+            path = export_transactions(transactions, output)[0]
+            with path.open(newline="", encoding="utf-8") as file:
+                summaries = {(r["summary_label"], r["currency"]): r for r in csv.DictReader(file) if r["record_kind"] == "summary"}
+        self.assertEqual(summaries[("Buy activity (reported, excludes DRIP)", "USD")]["trade_amount"], "-6083")
+        self.assertEqual(summaries[("Buy activity (reported, DRIP)", "USD")]["trade_amount"], "-2175.5")
+        self.assertEqual(summaries[("Buy activity (reported, DRIP)", "CAD")]["trade_amount"], "-5")
+        self.assertEqual(summaries[("Buy activity (reported net, includes fees, DRIP)", "USD")]["trade_amount"], "-11")
+        self.assertEqual(summaries[("Net cash flow", "USD")]["trade_amount"], "-6053.5")
 
     def test_appends_unique_transactions_deduplicates_and_refreshes_summaries(self):
         with tempfile.TemporaryDirectory() as temp_dir:
