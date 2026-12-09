@@ -66,6 +66,12 @@ PDF and CSV records for the same activity have different source references and f
 
 For symbol files, sort the deduplicated transactions chronologically, oldest first, using the transaction timestamp when available and the date otherwise. Use a stable sort so equal dates or timestamps retain their order in the combined list: existing rows first, followed by incoming rows in source order. Do not invent a time for date-only records.
 
+### Planned symbol-change consolidation
+
+Use an explicit FB-to-META mapping to route verified historical FB and META transactions for the same security to a single `META.csv` per broker and account. Preserve the original symbol and source reference on every transaction so the mapping is auditable. Do not infer identity from company name alone or merge ambiguous, reused, or unrelated tickers; report uncertain matches for review.
+
+Existing `FB.csv` files require an explicit, reviewable migration: inspect the destination and legacy records, preserve a backup, merge only verified matching securities within the same broker/account, apply the existing duplicate rules, and rebuild chronological ordering and summaries. Do not silently delete or overwrite the old file; ensure the migration cannot leave stale reports that appear current or double-count transactions on subsequent imports. Once consolidation is implemented, a fresh output directory and reimporting source statements can be an alternative to migration.
+
 ## Financial data and summaries
 
 Use `Decimal`, not floating-point values, for quantities, prices, amounts, and fees. Preserve all transactions, including DRIP-related operations. Summaries should:
@@ -110,6 +116,7 @@ Use anonymized BMO CSV fixtures to test metadata and header detection, separator
 Test estimate buy and sell signs, decimal precision, calculated labels and separate summaries, reported amounts remaining unchanged, unknown currency or instrument units, missing or invalid inputs, DRIP exclusion, and unchanged fees.
 Test BMO commission estimates for buys and sells with and without a difference, decimal precision, estimated labels and separate fee summaries, currency mismatches, missing or invalid inputs, ambiguous signs, reported fees remaining unchanged, and repeat-import upgrades.
 Test net cash flow for signed components and DRIP, multiple currencies and account isolation, estimated and missing values, ambiguous activities, retained duplicates, and summary refresh after repeated imports.
+When implementing symbol consolidation, test FB and META across imports and accounts, preservation of original symbols and source references, ambiguous or reused tickers, migration of existing reports, duplicate handling, and summary recalculation.
 Test batch imports from multiple paths and a folder, mixed formats and accounts, cross-file duplicates, and a failed file. Verify that partial export requires an explicit decision, including with `--yes`, and that declining leaves output unchanged.
 
 ## Alternative: Go
