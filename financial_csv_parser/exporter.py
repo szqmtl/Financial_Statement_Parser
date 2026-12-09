@@ -131,6 +131,7 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
     dividend_totals: dict[str, Decimal] = defaultdict(Decimal)
     interest_totals: dict[str, Decimal] = defaultdict(Decimal)
     fee_totals: dict[tuple[str, bool], Decimal] = defaultdict(Decimal)
+    incomplete_bmo_fees: set[str] = set()
     tax_totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
 
     for record in records:
@@ -156,6 +157,8 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
         if fees is not None and record["fee_currency"]:
             fee_key = (record["fee_currency"], record["fees_calculated"] == "true")
             fee_totals[fee_key] = _exact_sum(fee_totals[fee_key], fees)
+        elif record["source_format"] == "bmo_transaction_csv" and record["type"] in {"buy", "sell"}:
+            incomplete_bmo_fees.add(record["currency"])
 
     for (transaction_type, currency, calculated), amount in sorted(trade_totals.items()):
         origin = "calculated estimate" if calculated else "reported"
@@ -167,7 +170,10 @@ def _summary_record_rows(records: list[dict[str, str]]) -> list[dict[str, str]]:
         rows.append(_summary("Interest", currency, amount=amount))
     for (currency, calculated), fees in sorted(fee_totals.items()):
         label = "Estimated commissions" if calculated else "Fees"
-        rows.append(_summary(label, currency, fees=fees))
+        summary = _summary(label, currency, fees=fees)
+        if calculated and currency in incomplete_bmo_fees:
+            summary["description"] += "; incomplete: some BMO trade commissions are unknown"
+        rows.append(summary)
     for (tax_year, currency), taxes in sorted(tax_totals.items()):
         rows.append(_summary("Reported taxes ({})".format(tax_year), currency, taxes=taxes))
     return rows
@@ -419,7 +425,7 @@ def _existing_transactions(path: Path) -> list[dict[str, str]]:
 
 
 def _estimated_source_upgrade(existing: dict[str, str], incoming: dict[str, str]) -> bool:
-    """Match missing estimated fields only for the identical known source row."""
+    """Match estimate updates only for the identical known source row."""
 
     identity = ("broker", "account_id", "source_document_id", "source_reference")
     if (
@@ -436,6 +442,15 @@ def _estimated_source_upgrade(existing: dict[str, str], incoming: dict[str, str]
         upgraded["fees"] = incoming["fees"]
         upgraded["fee_currency"] = incoming["fee_currency"]
         changed = True
+    elif (
+        existing["source_format"] == incoming["source_format"] == "bmo_transaction_csv"
+        and existing["original_values"] == incoming["original_values"]
+        and existing["fees_calculated"] == "true"
+        and not incoming["fees"]
+    ):
+        upgraded["fees"] = ""
+        upgraded["fee_currency"] = ""
+        changed = True
     return changed and _duplicate_key(upgraded) == _duplicate_key(incoming)
 
 
@@ -448,6 +463,7 @@ def _merge_transactions(
         upgraded = (
             next((old for old in records if _estimated_source_upgrade(old, record)), None)
             if record["trade_amount_calculated"] == "true" or record["fees_calculated"] == "true"
+            or record["source_format"] == "bmo_transaction_csv"
             else None
         )
         if upgraded is not None:
@@ -458,6 +474,10 @@ def _merge_transactions(
                 upgraded["fees"] = record["fees"]
                 upgraded["fee_currency"] = record["fee_currency"]
                 upgraded["fees_calculated"] = "true"
+            elif upgraded["fees_calculated"] == "true" and not record["fees"]:
+                upgraded["fees"] = ""
+                upgraded["fee_currency"] = ""
+                upgraded["fees_calculated"] = "false"
             seen_sources.add((*_duplicate_key(upgraded), upgraded["source_document_id"], upgraded["source_reference"]))
             continue
         key = _duplicate_key(record)

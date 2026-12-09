@@ -255,6 +255,66 @@ def _build_transaction(
     return transaction, warnings
 
 
+def _flag_possible_combined_totals(
+    transactions: list[Transaction], issues: list[ParseIssue]
+) -> None:
+    """Suppress commissions when adjacent fills may share one reported total."""
+
+    def group_key(transaction: Transaction) -> Optional[tuple[str, ...]]:
+        """Identify comparable trades without assuming an order identifier."""
+
+        if transaction.type not in {"buy", "sell"} or not (
+            transaction.account_id and transaction.symbol and transaction.currency
+        ):
+            return None
+        fields = dict(zip(transaction.original_values["headers"], transaction.original_values["values"]))
+        settlement = fields["Settlement Date"].strip()
+        if not settlement:
+            return None
+        return (
+            transaction.account_id, transaction.symbol, transaction.type,
+            transaction.date, settlement, transaction.currency, transaction.description,
+        )
+
+    def process(group: list[Transaction]) -> None:
+        """Flag groups containing both a zero and a nonzero reported total."""
+
+        totals: list[Decimal] = []
+        for item in group:
+            fields = dict(zip(item.original_values["headers"], item.original_values["values"]))
+            try:
+                total = _decimal(fields["Total Amount"])
+            except ValueError:
+                continue
+            if total is not None:
+                totals.append(total)
+        if (
+            not any(total == 0 for total in totals)
+            or not any(total != 0 for total in totals)
+            or not any(item.fees_calculated for item in group)
+        ):
+            return
+        for item in group:
+            if item.fees_calculated:
+                item.fees = None
+                item.fee_currency = ""
+                item.fees_calculated = False
+            issues.append(ParseIssue(item.source_reference, SECTION, "commission cannot be estimated: possible combined trade total across adjacent rows"))
+
+    group: list[Transaction] = []
+    previous_line = 0
+    for transaction in transactions:
+        key = group_key(transaction)
+        line = int(transaction.source_reference.rsplit(":", 1)[1])
+        if not key or not group or group_key(group[-1]) != key or line != previous_line + 1:
+            process(group)
+            group = []
+        if key:
+            group.append(transaction)
+        previous_line = line
+    process(group)
+
+
 def parse_bmo_file(path: Union[str, Path]) -> ParseResult:
     """Parse BMO rows, retaining valid transactions and reporting review issues."""
 
@@ -292,6 +352,7 @@ def parse_bmo_file(path: Union[str, Path]) -> ParseResult:
         except csv.Error as error:
             raise ValueError(f"could not read CSV near line {reader.line_num}: {error}") from error
 
+    _flag_possible_combined_totals(transactions, issues)
     counts = Counter(_duplicate_key(item) for item in transactions)
     for transaction in transactions:
         transaction.possible_duplicate = counts[_duplicate_key(transaction)] > 1
