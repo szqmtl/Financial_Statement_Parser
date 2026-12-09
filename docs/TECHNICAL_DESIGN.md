@@ -84,6 +84,14 @@ Store and export an explicit calculated-amount indicator alongside the amount, p
 
 BMO symbol files use the same summary rules: label available buy and sell totals as reported or calculated estimates, group by currency, and exclude DRIP and unknown amounts. Report estimated commissions in separate per-currency summary rows. Recalculate these summaries when records are appended or upgraded.
 
+### Planned symbol net cash-flow summary
+
+Append clearly labeled `Net cash flow` summary rows after the other summary rows in each symbol CSV, one per currency, scoped to that file's broker and account. This is a separate aggregate and does not alter existing trade, dividend, interest, fee, or tax summaries. Recalculate it from the merged transaction records on export, not from existing summary rows.
+
+Sum signed buy and sell gross amounts, dividends, interest, fees, and reported taxes once each using `Decimal`, grouping each amount by its own currency without conversion. Include DRIP cash movements when represented by transaction amounts, even though DRIP trades are excluded from the separate buy/sell summaries. Avoid counting a net amount in addition to its gross and fee components; leave ambiguous activity out and flag it for review.
+
+Identify any row that includes calculated amounts or fees as estimated. If relevant values or currencies are unknown, or activity cannot be safely classified, label affected totals as incomplete and report the limitation rather than treating missing values as zero. Flag potential duplicate records for review; retained duplicates affect totals. The summary covers imported records only and cannot establish that the account's history is complete. It is not realized or unrealized P&L, and does not include the value of shares still held.
+
 The tax summary reports source amounts, not tax liability. The MVP does not calculate tax owed, capital gains, cost basis, or investment performance.
 
 ## Testing priorities
@@ -97,6 +105,7 @@ Use anonymized IBKR PDF fixtures representing supported statement years to test 
 Use anonymized BMO CSV fixtures to test metadata and header detection, separator rows, multiple accounts, transaction and settlement dates, trades with unverified totals, dividends, reinvestments, non-resident taxes, missing symbols and currencies, and ambiguous activities. Verify that unknown trade amounts do not affect buy/sell totals, accounts remain isolated in mixed-format batches, and repeated imports follow the existing duplicate rules.
 Test estimate buy and sell signs, decimal precision, calculated labels and separate summaries, reported amounts remaining unchanged, unknown currency or instrument units, missing or invalid inputs, DRIP exclusion, and unchanged fees.
 Test BMO commission estimates for buys and sells with and without a difference, decimal precision, estimated labels and separate fee summaries, currency mismatches, missing or invalid inputs, ambiguous signs, reported fees remaining unchanged, and repeat-import upgrades.
+When implementing net cash flow, test signed components and DRIP, multiple currencies and account isolation, estimated and missing values, ambiguous activities, retained duplicates, and summary refresh after repeated imports.
 Test batch imports from multiple paths and a folder, mixed formats and accounts, cross-file duplicates, and a failed file. Verify that partial export requires an explicit decision, including with `--yes`, and that declining leaves output unchanged.
 
 ## Alternative: Go
