@@ -82,7 +82,7 @@ Each symbol file ends with net cash-flow summaries by currency. They include rep
 
 ## Duplicates and review
 
-By default, imports append to existing output and recalculate summaries. A repeated transaction is removed automatically only when its matching transaction fields, known broker/account, source-document fingerprint, and source reference confirm the same source row. Records with unknown account identity are not automatically deduplicated.
+By default, imports append to existing output and recalculate summaries. A repeated transaction is removed automatically only when its matching transaction fields, known broker/account, source-document fingerprint, and source reference confirm the same source row. Records with unknown account identity are not automatically deduplicated. IBKR activity rows from different statement files are also merged when every transaction field and the original statement row are identical, which handles overlapping statement periods; each earlier row absorbs at most one later row, so genuinely repeated fills remain.
 
 Possible duplicates, including potential CSV/PDF overlaps, are flagged rather than automatically removed. Detection is not guaranteed to find every overlap; retained duplicates are included in summaries. Check flagged records and their sources before relying on totals. Keep original statements and review or reconcile output separately; the CLI does not offer an interactive duplicate-resolution editor.
 

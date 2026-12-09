@@ -455,11 +455,40 @@ def _estimated_source_upgrade(existing: dict[str, str], incoming: dict[str, str]
     return changed and _duplicate_key(upgraded) == _duplicate_key(incoming)
 
 
+def _overlapping_ibkr_match(
+    record: dict[str, str], records: list[dict[str, str]], claimed: set[int]
+) -> bool:
+    """Claim an earlier unclaimed IBKR row that is the same row in an overlapping statement."""
+
+    if (
+        record["source_format"] != "ibkr_activity_csv"
+        or not record["broker"]
+        or not record["account_id"]
+        or not record["source_document_id"]
+        or not record["original_values"]
+    ):
+        return False
+    key = _duplicate_key(record)
+    for old in records:
+        if (
+            id(old) not in claimed
+            and old["source_format"] == record["source_format"]
+            and old["source_document_id"]
+            and old["source_document_id"] != record["source_document_id"]
+            and old["original_values"] == record["original_values"]
+            and _duplicate_key(old) == key
+        ):
+            claimed.add(id(old))
+            return True
+    return False
+
+
 def _merge_transactions(
     existing: list[dict[str, str]], incoming: list[Transaction]
 ) -> list[dict[str, str]]:
     records: list[dict[str, str]] = []
     seen_sources: set[tuple[object, ...]] = set()
+    claimed: set[int] = set()
     for record in [*existing, *(_record(transaction) for transaction in incoming)]:
         upgraded = (
             next((old for old in records if _estimated_source_upgrade(old, record)), None)
@@ -482,6 +511,12 @@ def _merge_transactions(
             seen_sources.add((*_duplicate_key(upgraded), upgraded["source_document_id"], upgraded["source_reference"]))
             continue
         key = _duplicate_key(record)
+        overlap_source = (*key, record["source_document_id"], record["source_reference"])
+        if overlap_source in seen_sources:
+            continue
+        if _overlapping_ibkr_match(record, records, claimed):
+            seen_sources.add(overlap_source)
+            continue
         if (
             record["broker"]
             and record["account_id"]

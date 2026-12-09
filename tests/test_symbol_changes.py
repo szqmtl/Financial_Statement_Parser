@@ -233,6 +233,28 @@ class SymbolChangeTests(unittest.TestCase):
             self.assertTrue(source.exists())
             self.assertFalse(source.with_name("FB.csv.backup").exists())
 
+    def test_overlapping_ibkr_statements_do_not_duplicate_rows(self):
+        """Identical rows from overlapping statements merge; same-document twins stay."""
+
+        def row(doc, line, symbol="YTSL"):
+            item = trade(symbol, "2026-10-13T09:30:00")
+            item.source_document_id, item.source_reference = doc, f"{doc}.csv:{line}"
+            return item
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out"
+            export_transactions([row("a", 195)], output)
+            path = export_transactions([row("b", 189)], output)[0]
+            rows = [r for r in read_transactions(path) if r["record_kind"] == "transaction"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["possible_duplicate"], "false")
+            path = export_transactions([row("c", 1), row("c", 2)], output)[0]
+            rows = [r for r in read_transactions(path) if r["record_kind"] == "transaction"]
+            self.assertEqual(len(rows), 2)
+            path = export_transactions([row("a", 195), row("b", 189)], output)[0]
+            rows = [r for r in read_transactions(path) if r["record_kind"] == "transaction"]
+            self.assertEqual(len(rows), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
